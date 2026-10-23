@@ -1021,7 +1021,13 @@ void cache_t::destroy()
 #endif
     if (canBeFreed()) {
         if (PrintCaches) recordDeadCache(capacity());
+#if defined(DARLING)
+        /* Same rule as collect_free(): a cache array must never be unmapped on this platform, because
+         * _collecting_in_critical() cannot see this runtime's threads and would report "nobody is reading"
+         * while another thread sits inside objc_msgSend on this class's cache. Leak the array instead. */
+#else
         free(buckets());
+#endif
     }
 }
 
