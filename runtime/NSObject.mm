@@ -2317,7 +2317,7 @@ NONLAZY_CLASS_LOAD
 }
 
 + (Class)superclass {
-    return self->DARLING_GET_SUPER_CLASS;
+    return ((Class)self)->DARLING_GET_SUPER_CLASS; // the cast: in a class method GCC types self as id
 }
 
 - (Class)superclass {
@@ -2325,7 +2325,7 @@ NONLAZY_CLASS_LOAD
 }
 
 + (BOOL)isMemberOfClass:(Class)cls {
-    return self->ISA() == cls;
+    return ((Class)self)->ISA() == cls;
 }
 
 - (BOOL)isMemberOfClass:(Class)cls {
@@ -2333,7 +2333,7 @@ NONLAZY_CLASS_LOAD
 }
 
 + (BOOL)isKindOfClass:(Class)cls {
-    for (Class tcls = self->ISA(); tcls; tcls = tcls->DARLING_GET_SUPER_CLASS) {
+    for (Class tcls = ((Class)self)->ISA(); tcls; tcls = tcls->DARLING_GET_SUPER_CLASS) {
         if (tcls == cls) return YES;
     }
     return NO;
@@ -2365,7 +2365,7 @@ NONLAZY_CLASS_LOAD
 }
 
 + (BOOL)respondsToSelector:(SEL)sel {
-    return class_respondsToSelector_inst(self, sel, self->ISA());
+    return class_respondsToSelector_inst(self, sel, ((Class)self)->ISA());
 }
 
 - (BOOL)respondsToSelector:(SEL)sel {
