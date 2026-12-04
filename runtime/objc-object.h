@@ -557,7 +557,9 @@ objc_object::clearDeallocating()
         clearDeallocating_slow();
     }
 
-    assert(!sidetable_present());
+#if DEBUG
+    if (slowpath(sidetable_present())) sidetable_purgeStale();
+#endif
 }
 
 
@@ -576,7 +578,9 @@ objc_object::rootDealloc()
 #endif
                  !isa.has_sidetable_rc))
     {
-        assert(!sidetable_present());
+#if DEBUG
+        if (slowpath(sidetable_present())) sidetable_purgeStale();
+#endif
         free(this);
     } 
     else {
