@@ -1059,8 +1059,9 @@ ustrdupMaybeNil(const uint8_t *str)
      dyld_program_sdk_at_least(dyld_platform_version_bridgeOS_ ## b))
 
 
-#ifndef __BUILDING_OBJCDT__
+#if !defined(__BUILDING_OBJCDT__) && defined(__clang__)
 // fork() safety requires careful tracking of all locks.
+// (Only clang checks it: with GCC the C++ library headers use these types.)
 // Our custom lock types check this in debug builds.
 // Disallow direct use of all other lock types.
 typedef __darwin_pthread_mutex_t pthread_mutex_t UNAVAILABLE_ATTRIBUTE;

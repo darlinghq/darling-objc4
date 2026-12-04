@@ -933,7 +933,7 @@ objc_object::rootRetainCount()
     if (isTaggedPointer()) return (uintptr_t)this;
 
     sidetable_lock();
-    isa_t bits = __c11_atomic_load((_Atomic uintptr_t *)&isa.bits, __ATOMIC_RELAXED);
+    isa_t bits = __c11_atomic_load((_Atomic(uintptr_t) *)&isa.bits, __ATOMIC_RELAXED);
     if (bits.nonpointer) {
         uintptr_t rc = bits.extra_rc;
         if (bits.has_sidetable_rc) {
@@ -1038,7 +1038,7 @@ objc_object::changeIsa(Class cls)
 
     isa_t newisa, oldisa;
     newisa.setClass(cls, this);
-    oldisa.bits = __c11_atomic_exchange((_Atomic uintptr_t *)&isa.bits, newisa.bits, __ATOMIC_RELAXED);
+    oldisa.bits = __c11_atomic_exchange((_Atomic(uintptr_t) *)&isa.bits, newisa.bits, __ATOMIC_RELAXED);
 
     Class oldcls = oldisa.getDecodedClass(/*authenticated*/false);
     if (oldcls  &&  oldcls->instancesHaveAssociatedObjects()) {

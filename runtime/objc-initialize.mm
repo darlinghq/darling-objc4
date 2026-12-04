@@ -365,12 +365,18 @@ static void _finishInitializingAfter(Class cls, Class supercls)
 
 
 // Provide helpful messages in stack traces.
+// (The Mach-O assembler of ppc does not take a + in a symbol name.)
+#if defined(__ppc__)
+#define OBJC_INITIALIZE_SYMBOL(clang_name, plain_name) asm(plain_name)
+#else
+#define OBJC_INITIALIZE_SYMBOL(clang_name, plain_name) asm(clang_name)
+#endif
 OBJC_EXTERN __attribute__((noinline, used, visibility("hidden")))
 void waitForInitializeToComplete(Class cls)
-    asm("_WAITING_FOR_ANOTHER_THREAD_TO_FINISH_CALLING_+initialize");
+    OBJC_INITIALIZE_SYMBOL("_WAITING_FOR_ANOTHER_THREAD_TO_FINISH_CALLING_+initialize", "_WAITING_FOR_ANOTHER_THREAD_TO_FINISH_CALLING_initialize");
 OBJC_EXTERN __attribute__((noinline, used, visibility("hidden")))
 void callInitialize(Class cls)
-    asm("_CALLING_SOME_+initialize_METHOD");
+    OBJC_INITIALIZE_SYMBOL("_CALLING_SOME_+initialize_METHOD", "_CALLING_SOME_initialize_METHOD");
 
 
 void waitForInitializeToComplete(Class cls)

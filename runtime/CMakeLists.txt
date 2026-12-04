@@ -78,7 +78,15 @@ set(objc_SRCS
 set(DYLIB_INSTALL_NAME "/usr/lib/libobjc.A.dylib")
 set(DYLIB_COMPAT_VERSION "1.0.0")
 set(DYLIB_CURRENT_VERSION "228.0.0")
-add_circular(objc FAT
+# The ppc slice (opt-in, see cmake/darling_ppc.cmake) uses the legacy (not __OBJC2__) runtime, as the i386 slice does
+set(objc_ppc_SRCS ${objc_SRCS})
+list(FILTER objc_ppc_SRCS EXCLUDE REGEX "\\.S$")
+list(APPEND objc_ppc_SRCS Messengers.subproj/objc-msg-ppc.s)
+
+add_circular(objc FAT PPC PPC_STRICT
+	PPC_SOURCES ${objc_ppc_SRCS}
+	PPC_LINK_OPTIONS -sectalign __DATA __objc_data 0x1000 -rename_section __DATA __mod_init_func __DATA __objc_init_func
+	PPC_SIBLINGS system_kernel system_c system_malloc system_pthread platform system_dyld compiler_rt keymgr macho unwind system_blocks system_m
 	SOURCES ${objc_SRCS}
 	SIBLINGS system_c system_malloc system_dyld system_blocks unwind system_m macho platform system_kernel system_pthread compiler_rt libdispatch_shared
 	DEPENDENCIES cxx cxxabi

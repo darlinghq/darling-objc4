@@ -200,7 +200,7 @@ static const char
 
 + (id)superclass
 { 
-	return self->superclass; 
+	return ((Class)self)->superclass; 
 }
 
 - (id)superclass

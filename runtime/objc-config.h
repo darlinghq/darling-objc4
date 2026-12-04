@@ -60,7 +60,7 @@
 #endif
 
 // Define SUPPORT_PREOPT=1 to enable dyld shared cache optimizations
-#if TARGET_OS_WIN32
+#if TARGET_OS_WIN32 || defined(__ppc__) // ppc has no shared cache, and the dyld interface of it takes blocks
 #   define SUPPORT_PREOPT 0
 #else
 #   define SUPPORT_PREOPT 1

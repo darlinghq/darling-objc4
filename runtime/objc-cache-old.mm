@@ -671,6 +671,13 @@ static uintptr_t _get_pc_for_thread(thread_t thread)
     kern_return_t okay = thread_get_state (thread, x86_THREAD_STATE64, (thread_state_t)&state, &count);
     return (okay == KERN_SUCCESS) ? state.__rip : PC_SENTINEL;
 }
+#elif defined(__ppc__)
+{
+    ppc_thread_state_t state;
+    unsigned int count = PPC_THREAD_STATE_COUNT;
+    kern_return_t okay = thread_get_state (thread, PPC_THREAD_STATE, (thread_state_t)&state, &count);
+    return (okay == KERN_SUCCESS) ? state.__srr0 : PC_SENTINEL;
+}
 #elif defined(__arm__)
 {
     arm_thread_state_t state;
@@ -1793,6 +1800,20 @@ void _class_printMethodCacheStatistics(void)
     }
 }
 
+#endif
+
+#if defined(__ppc__)
+// The lookups of the runtime proper (objc-runtime-new.mm) are not in this runtime; the old one has no
+// preoptimized caches, so the lookup that tries the cache first is the lookup through the messenger's miss path.
+IMP lookUpImpOrForwardTryCache(id inst, SEL sel, Class cls, int behavior)
+{
+    return lookUpImpOrForward(inst, sel, cls, behavior);
+}
+
+IMP lookUpImpOrNilTryCache(id inst, SEL sel, Class cls, int behavior)
+{
+    return lookUpImpOrForward(inst, sel, cls, behavior | LOOKUP_NIL);
+}
 #endif
 
 // !__OBJC2__
