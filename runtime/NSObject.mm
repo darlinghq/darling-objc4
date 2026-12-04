@@ -1507,6 +1507,26 @@ objc_object::sidetable_present()
 
     return result;
 }
+
+// Darling: an object can reach dealloc with a side table / weak table entry
+// that its isa bits do not account for (typically a stale entry left by an
+// earlier object at the same address that was freed without going through
+// object_dispose). Apple's release libobjc never looks at this; instead of
+// aborting, drop the entry and nil any weak references to the dying object.
+void
+objc_object::sidetable_purgeStale()
+{
+    SideTable& table = SideTables()[this];
+
+    table.lock();
+
+    if (weak_is_registered_no_lock(&table.weak_table, (id)this)) {
+        weak_clear_no_lock(&table.weak_table, (id)this);
+    }
+    table.refcnts.erase(this);
+
+    table.unlock();
+}
 #endif
 
 #if SUPPORT_NONPOINTER_ISA
