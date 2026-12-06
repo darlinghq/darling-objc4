@@ -1053,11 +1053,12 @@ class DisguisedPtr {
 };
 
 // fixme type id is weird and not identical to objc_object*
+// (except where it is, as with GCC: then the comparisons are of the undisguised pointers, not a call of themselves)
 static inline bool operator == (DisguisedPtr<objc_object> lhs, id rhs) {
-    return lhs == (objc_object *)rhs;
+    return (objc_object *)lhs == (objc_object *)rhs;
 }
 static inline bool operator != (DisguisedPtr<objc_object> lhs, id rhs) {
-    return lhs != (objc_object *)rhs;
+    return (objc_object *)lhs != (objc_object *)rhs;
 }
 
 
