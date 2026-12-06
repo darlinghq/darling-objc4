@@ -951,6 +951,16 @@ void _objc_init(void)
 #endif
 }
 
+#if __ppc__
+// The ppc slice of libSystem has no libdispatch, which calls _objc_init on the other slices. There libobjc starts
+// itself as a library initializer, as the old-ABI libobjc of Mac OS X 10.5 did; dyld runs it after libSystem's.
+__attribute__((constructor))
+static void _objc_init_ppc(void)
+{
+    _objc_init();
+}
+#endif
+
 
 /***********************************************************************
 * _headerForAddress.
