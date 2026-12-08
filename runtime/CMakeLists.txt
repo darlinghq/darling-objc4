@@ -88,6 +88,8 @@ add_circular(objc FAT PPC PPC_STRICT
 	# as in the other slices (CMAKE_C_FLAGS above): the runtime tests for nil with member functions called on it
 	# (objc_object::isTaggedPointerOrNil() is `!this` without tagged pointers), which the compiler must not drop
 	PPC_OPTIONS -fno-delete-null-pointer-checks
+	# no C++ exceptions or run-time type information in the C++ code, as the other slices (CMAKE_CXX_FLAGS above)
+		-fno-exceptions -fno-rtti
 	PPC_LINK_OPTIONS -sectalign __DATA __objc_data 0x1000 -rename_section __DATA __mod_init_func __DATA __objc_init_func
 	# libSystem too: its initializer has to run before the one of libobjc, so libobjc has to depend on it (the other
 	# slices do through libc++)
