@@ -33,8 +33,6 @@
 typedef struct objc_class *Class;
 typedef struct objc_object *id;
 
-#if __OBJC2__
-
 @implementation Object
 
 + (id)initialize
@@ -546,5 +544,3 @@ static const char
 
 
 @end
-
-#endif

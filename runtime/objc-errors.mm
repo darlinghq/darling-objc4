@@ -25,55 +25,21 @@
  * 	Copyright 1988-2001, NeXT Software, Inc., Apple Computer, Inc.
  */
 
+#include <TargetConditionals.h>
+#include <stdio.h>
+#include <stdarg.h>
+
 #include "objc-private.h"
 
-#if TARGET_OS_WIN32
+#include <execinfo.h>
 
-#include <conio.h>
+ExplicitInitLock<mutex_t> crashlog_lock;
 
-void _objc_inform_on_crash(const char *fmt, ...)
-{
-}
 
-void _objc_inform(const char *fmt, ...)
-{
-    va_list args;
-    va_start(args, fmt);
-    _vcprintf(fmt, args);
-    va_end(args);
-    _cprintf("\n");
-}
+#include <os/reason_private.h>
+#include <os/variant_private.h>
 
-void _objc_fatal(const char *fmt, ...)
-{
-    va_list args;
-    va_start(args, fmt);
-    _vcprintf(fmt, args);
-    va_end(args);
-    _cprintf("\n");
-
-    abort();
-}
-
-void __objc_error(id rcv, const char *fmt, ...) 
-{
-    va_list args;
-    va_start(args, fmt);
-    _vcprintf(fmt, args);
-    va_end(args);
-
-    abort();
-}
-
-void _objc_error(id rcv, const char *fmt, va_list args) 
-{
-    _vcprintf(fmt, args);
-
-    abort();
-}
-
-#else
-
+#include <sandbox/private.h>
 #include <_simple.h>
 
 // Return true if c is a UTF8 continuation byte
@@ -83,7 +49,6 @@ static bool isUTF8Continuation(char c)
 }
 
 // Add "message" to any forthcoming crash log.
-mutex_t crashlog_lock;
 static void _objc_crashlog(const char *message)
 {
     char *newmsg;
@@ -113,9 +78,9 @@ static void _objc_crashlog(const char *message)
         char *truncmsg = oldmsg + oldlen - limit;
         // advance past partial UTF-8 bytes
         while (isUTF8Continuation(*truncmsg)) truncmsg++;
-        asprintf(&newmsg, "... %s\n%s", truncmsg, message);
+        _objc_asprintf(&newmsg, "... %s\n%s", truncmsg, message);
     } else {
-        asprintf(&newmsg, "%s\n%s", oldmsg, message);
+        _objc_asprintf(&newmsg, "%s\n%s", oldmsg, message);
     }
 
     if (newmsg) {
@@ -126,6 +91,12 @@ static void _objc_crashlog(const char *message)
         if (oldmsg) free(oldmsg);
         CRSetCrashLogMessage(newmsg);
     }
+}
+
+void _objc_crashlogStatic(const char *message) {
+    ASSERT(message);
+    ASSERT(_dyld_is_memory_immutable(message, strlen(message) + 1));
+    CRSetCrashLogMessage2(message);
 }
 
 // Returns true if logs should be sent to stderr as well as syslog.
@@ -145,9 +116,15 @@ static bool also_do_stderr(void)
 // Print "message" to the console.
 static void _objc_syslog(const char *message)
 {
-    _simple_asl_log(ASL_LEVEL_ERR, nil, message);
+    bool do_stderr = true;
 
-    if (also_do_stderr()) {
+    if (sandbox_check(getpid(), "network-outbound",
+                      SANDBOX_FILTER_PATH, "/private/var/run/syslog")) {
+        _simple_asl_log(ASL_LEVEL_ERR, nil, message);
+        do_stderr = also_do_stderr();
+    }
+
+    if (do_stderr) {
         write(STDERR_FILENO, message, strlen(message));
     }
 }
@@ -155,14 +132,11 @@ static void _objc_syslog(const char *message)
 /*
  * _objc_error is the default *_error handler.
  */
-#if !__OBJC2__
-// used by ExceptionHandling.framework
-#endif
-__attribute__((noreturn, cold))
+__attribute__((noreturn, cold, format(printf, 2, 0)))
 void _objc_error(id self, const char *fmt, va_list ap) 
 { 
     char *buf;
-    vasprintf(&buf, fmt, ap);
+    _objc_vasprintf(&buf, fmt, ap);
     _objc_fatal("%s: %s", object_getClassName(self), buf);
 }
 
@@ -174,14 +148,11 @@ void __objc_error(id rcv, const char *fmt, ...)
     va_list vp; 
 
     va_start(vp,fmt); 
-#if !__OBJC2__
-    (*_error)(rcv, fmt, vp); 
-#endif
     _objc_error (rcv, fmt, vp);  /* In case (*_error)() returns. */
     va_end(vp);
 }
 
-static __attribute__((noreturn, cold))
+static __attribute__((noreturn, cold, format(printf, 3, 0)))
 void _objc_fatalv(uint64_t reason, uint64_t flags, const char *fmt, va_list ap)
 {
     // The fatal path often runs because allocation failed (e.g. the bad-alloc
@@ -191,7 +162,7 @@ void _objc_fatalv(uint64_t reason, uint64_t flags, const char *fmt, va_list ap)
     va_list ap2;
     va_copy(ap2, ap);
     char *buf1;
-    if (vasprintf(&buf1, fmt, ap) < 0) {
+    if (_objc_vasprintf(&buf1, fmt, ap) < 0) {
         vsnprintf(stackbuf1, sizeof(stackbuf1), fmt, ap2);
         buf1 = stackbuf1;
         alloc_failed = true;
@@ -199,7 +170,7 @@ void _objc_fatalv(uint64_t reason, uint64_t flags, const char *fmt, va_list ap)
     va_end(ap2);
 
     char *buf2;
-    if (asprintf(&buf2, "objc[%d]: %s\n", getpid(), buf1) < 0) {
+    if (_objc_asprintf(&buf2, "objc[%d]: %s\n", getpid(), buf1) < 0) {
         snprintf(stackbuf2, sizeof(stackbuf2), "objc[%d]: %s\n", getpid(), buf1);
         buf2 = stackbuf2;
         alloc_failed = true;
@@ -207,8 +178,13 @@ void _objc_fatalv(uint64_t reason, uint64_t flags, const char *fmt, va_list ap)
     _objc_syslog(buf2);
 
     if (DebugDontCrash) {
-        snprintf(stackbuf2, sizeof(stackbuf2), "objc[%d]: HALTED\n", getpid());
-        _objc_syslog(stackbuf2);
+        char *buf3;
+        if (_objc_asprintf(&buf3, "objc[%d]: HALTED\n", getpid()) < 0) {
+            snprintf(stackbuf2, sizeof(stackbuf2), "objc[%d]: HALTED\n", getpid());
+            buf3 = stackbuf2;
+            alloc_failed = true;
+        }
+        _objc_syslog(buf3);
         _Exit(1);
     }
     else {
@@ -236,6 +212,83 @@ void _objc_fatal(const char *fmt, ...)
 }
 
 /*
+ * Emit a fault and optionally call _objc_syslog to log to asl and stderr.
+ */
+static void _objc_fault_impl(bool doSyslog, bool doFault,
+                             const char *fmt, va_list ap)
+{
+    char *buf1;
+    char *buf2;
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wformat-nonliteral"
+    _objc_vasprintf(&buf1, fmt, ap);
+#pragma clang diagnostic pop
+
+    _objc_asprintf(&buf2, "objc[%d]: %s\n", getpid(), buf1);
+    if (doSyslog)
+        _objc_syslog(buf2);
+
+    if (doFault && !DisableFaults) {
+        // Don't be tempted to make this static; that would require
+        // __cxa_guard_acquire/__cxa_guard_release, which we cannot call
+        // from here.
+        bool faultsAreUnsafe =
+            getpid() == 1
+            || is_root_ramdisk()
+            || !os_variant_has_internal_diagnostics("com.apple.obj-c");
+
+        // We fault with the string that doesn't include the pid. Analytics
+        // unique faults by the fault string, so we don't want any variable data
+        // in the string.
+        if (!faultsAreUnsafe) {
+            os_fault_with_payload(OS_REASON_LIBSYSTEM,
+                                  OS_REASON_LIBSYSTEM_CODE_FAULT,
+                                  NULL, 0, buf1, 0);
+        }
+    }
+
+    free(buf1);
+    free(buf2);
+}
+
+/*
+ * Generates a "soft" crash; this doesn't actually crash the process,
+ * but will generate a crash report.
+ */
+void _objc_fault(const char *fmt, ...)
+{
+    va_list ap;
+    va_start (ap,fmt);
+    _objc_fault_impl(false, true, fmt, ap);
+    va_end (ap);
+}
+
+/*
+ * Generates a "soft" crash and logs to asl and stderr.
+ */
+void _objc_fault_and_log(const char *fmt, ...)
+{
+    va_list ap;
+    va_start (ap,fmt);
+    _objc_fault_impl(true, true, fmt, ap);
+    va_end (ap);
+}
+
+/*
+ * Logs a soft runtime error, but 10% of the time will turn this into a
+ * fault.
+ */
+void _objc_stochastic_fault(const char *fmt, ...)
+{
+    uint32_t rnd = objc_uniformRandom(1048576);
+    va_list ap;
+    va_start(ap, fmt);
+    _objc_fault_impl(true, rnd < 104858, fmt, ap);
+    va_end(ap);
+}
+
+/*
  * this routine handles soft runtime errors...like not being able
  * add a category to a class (because it wasn't linked in).
  */
@@ -246,10 +299,10 @@ void _objc_inform(const char *fmt, ...)
     char *buf2;
 
     va_start (ap,fmt); 
-    vasprintf(&buf1, fmt, ap);
+    _objc_vasprintf(&buf1, fmt, ap);
     va_end (ap);
 
-    asprintf(&buf2, "objc[%d]: %s\n", getpid(), buf1);
+    _objc_asprintf(&buf2, "objc[%d]: %s\n", getpid(), buf1);
     _objc_syslog(buf2);
 
     free(buf2);
@@ -268,10 +321,10 @@ void _objc_inform_on_crash(const char *fmt, ...)
     char *buf2;
 
     va_start (ap,fmt); 
-    vasprintf(&buf1, fmt, ap);
+    _objc_vasprintf(&buf1, fmt, ap);
     va_end (ap);
 
-    asprintf(&buf2, "objc[%d]: %s\n", getpid(), buf1);
+    _objc_asprintf(&buf2, "objc[%d]: %s\n", getpid(), buf1);
     _objc_crashlog(buf2);
 
     free(buf2);
@@ -289,18 +342,16 @@ void _objc_inform_now_and_on_crash(const char *fmt, ...)
     char *buf2;
 
     va_start (ap,fmt); 
-    vasprintf(&buf1, fmt, ap);
+    _objc_vasprintf(&buf1, fmt, ap);
     va_end (ap);
 
-    asprintf(&buf2, "objc[%d]: %s\n", getpid(), buf1);
+    _objc_asprintf(&buf2, "objc[%d]: %s\n", getpid(), buf1);
     _objc_crashlog(buf2);
     _objc_syslog(buf2);
 
     free(buf2);
     free(buf1);
 }
-
-#endif
 
 
 BREAKPOINT_FUNCTION( 
@@ -317,4 +368,17 @@ void _objc_inform_deprecated(const char *oldf, const char *newf)
         }
     }
     _objc_warn_deprecated();
+}
+
+NEVER_INLINE void
+_objc_inform_backtrace(const char *linePrefix)
+{
+    void *stack[128];
+    int count = backtrace(stack, sizeof(stack)/sizeof(stack[0]));
+    char **sym = backtrace_symbols(stack, count);
+    // Start at 1 to skip this function.
+    for (int i = 1; i < count; i++) {
+        _objc_inform("%s%s", linePrefix, sym[i]);
+    }
+    free(sym);
 }

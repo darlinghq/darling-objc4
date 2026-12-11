@@ -1,6 +1,6 @@
 /*
 TEST_RUN_OUTPUT
-objc\[\d+\]: Class Sub is implemented in both [^\s]+ \(0x[0-9a-f]+\) and [^\s]+ \(0x[0-9a-f]+\)\. One of the two will be used\. Which one is undefined\.
+objc\[\d+\]: Class Sub is implemented in both [^\s]+ \(0x[0-9a-f]+\) and [^\s]+ \(0x[0-9a-f]+\)\. This may cause spurious casting failures and mysterious crashes\. One of the duplicates must be removed or renamed\.
 OK: readClassPair.m
 END
  */
@@ -57,7 +57,8 @@ int main()
     // Re-sign the isa and super pointers in the new location.
     ((Class __ptrauth_objc_isa_pointer *)(void *)Sub2_buf)[0] = ((Class __ptrauth_objc_isa_pointer *)(void *)&OBJC_CLASS_$_Sub)[0];
     ((Class __ptrauth_objc_super_pointer *)(void *)Sub2_buf)[1] = ((Class __ptrauth_objc_super_pointer *)(void *)&OBJC_CLASS_$_Sub)[1];
-    
+    ((void *__ptrauth_objc_class_ro *)(void *)Sub2_buf)[4] = ((void * __ptrauth_objc_class_ro *)(void *)&OBJC_CLASS_$_Sub)[4];
+
     Class Sub = objc_readClassPair((__bridge Class)(void*)&OBJC_CLASS_$_Sub, &ii);
     testassert(Sub);
 

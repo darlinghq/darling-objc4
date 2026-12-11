@@ -755,11 +755,13 @@ class DenseMap : public DenseMapBase<DenseMap<KeyT, ValueT, ValueInfoT, KeyInfoT
                                      KeyT, ValueT, ValueInfoT, KeyInfoT, BucketT> {
   friend class DenseMapBase<DenseMap, KeyT, ValueT, ValueInfoT, KeyInfoT, BucketT>;
 
+  static_assert(!std::is_same_v<KeyT, Class>, "Use DisguisedPtr<objc_class> as the key type. Using Class directly can make the hash table look like an ObjC object to memory analysis tools.");
+
   // Lift some types from the dependent base class into this class for
   // simplicity of referring to them.
   using BaseT = DenseMapBase<DenseMap, KeyT, ValueT, ValueInfoT, KeyInfoT, BucketT>;
 
-  BucketT *Buckets;
+  BucketT * ptrauth_densemap_buckets Buckets;
   unsigned NumEntries;
   unsigned NumTombstones;
   unsigned NumBuckets;
@@ -903,7 +905,7 @@ private:
       return false;
     }
 
-    Buckets = static_cast<BucketT*>(operator new(sizeof(BucketT) * NumBuckets));
+    Buckets = static_cast<BucketT*>(alloc_overflow(sizeof(BucketT), NumBuckets));
     return true;
   }
 };
@@ -922,7 +924,7 @@ class SmallDenseMap
   // simplicity of referring to them.
   using BaseT = DenseMapBase<SmallDenseMap, KeyT, ValueT, ValueInfoT, KeyInfoT, BucketT>;
 
-  static_assert(powerof2(InlineBuckets),
+  static_assert(IsPowerOf2(InlineBuckets),
                 "InlineBuckets must be a power of 2.");
 
   unsigned Small : 1;
@@ -1209,8 +1211,9 @@ private:
 
   LargeRep allocateBuckets(unsigned Num) {
     ASSERT(Num > InlineBuckets && "Must allocate more buckets than are inline");
+
     LargeRep Rep = {
-      static_cast<BucketT*>(operator new(sizeof(BucketT) * Num)), Num
+      static_cast<BucketT*>(alloc_overflow(sizeof(BucketT), Num)), Num
     };
     return Rep;
   }

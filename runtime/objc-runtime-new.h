@@ -24,7 +24,13 @@
 #ifndef _OBJC_RUNTIME_NEW_H
 #define _OBJC_RUNTIME_NEW_H
 
+#include "objc-opt.h"
+#include "objc-ptrauth.h"
 #include "PointerUnion.h"
+#include <bit>
+#include <cinttypes>
+#include <os/overflow.h>
+#include <ptrauth.h>
 #include <type_traits>
 
 // class_data_bits_t is the class_t->data field (class_rw_t pointer plus flags)
@@ -124,46 +130,23 @@
 //   _tryRetain/_isDeallocating/retainWeakReference/allowsWeakReference
 #define FAST_HAS_DEFAULT_RR     (1UL<<2)
 // data pointer
-#define FAST_DATA_MASK          0x00007ffffffffff8UL
-
-#if __arm64__
-// class or superclass has .cxx_construct/.cxx_destruct implementation
-//   FAST_CACHE_HAS_CXX_DTOR is the first bit so that setting it in
-//   isa_t::has_cxx_dtor is a single bfi
-#define FAST_CACHE_HAS_CXX_DTOR       (1<<0)
-#define FAST_CACHE_HAS_CXX_CTOR       (1<<1)
-// Denormalized RO_META to avoid an indirection
-#define FAST_CACHE_META               (1<<2)
+#if   TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
+#define FAST_DATA_MASK          0x0f00007ffffffff8UL
+#define DEBUG_DATA_MASK         0x0000007ffffffff8UL
 #else
-// Denormalized RO_META to avoid an indirection
-#define FAST_CACHE_META               (1<<0)
-// class or superclass has .cxx_construct/.cxx_destruct implementation
-//   FAST_CACHE_HAS_CXX_DTOR is chosen to alias with isa_t::has_cxx_dtor
-#define FAST_CACHE_HAS_CXX_CTOR       (1<<1)
-#define FAST_CACHE_HAS_CXX_DTOR       (1<<2)
+#define FAST_DATA_MASK          0x0f007ffffffffff8UL
+#define DEBUG_DATA_MASK         0x00007ffffffffff8UL
 #endif
 
-// Fast Alloc fields:
-//   This stores the word-aligned size of instances + "ALLOC_DELTA16",
-//   or 0 if the instance size doesn't fit.
-//
-//   These bits occupy the same bits than in the instance size, so that
-//   the size can be extracted with a simple mask operation.
-//
-//   FAST_CACHE_ALLOC_MASK16 allows to extract the instance size rounded
-//   rounded up to the next 16 byte boundary, which is a fastpath for
-//   _objc_rootAllocWithZone()
-#define FAST_CACHE_ALLOC_MASK         0x1ff8
-#define FAST_CACHE_ALLOC_MASK16       0x1ff0
-#define FAST_CACHE_ALLOC_DELTA16      0x0008
+static_assert((OBJC_VM_MAX_ADDRESS & FAST_DATA_MASK)
+              == (OBJC_VM_MAX_ADDRESS & ~7UL),
+              "FAST_DATA_MASK must not mask off pointer bits");
 
-// class's instances requires raw isa
-#define FAST_CACHE_REQUIRES_RAW_ISA   (1<<13)
-// class or superclass has default alloc/allocWithZone: implementation
-// Note this is is stored in the metaclass.
-#define FAST_CACHE_HAS_DEFAULT_AWZ    (1<<14)
-// class or superclass has default new/self/class/respondsToSelector/isKindOfClass
-#define FAST_CACHE_HAS_DEFAULT_CORE   (1<<15)
+// just the flags
+#define FAST_FLAGS_MASK         0x0000000000000007UL
+
+// this bit tells us *quickly* that it's a pointer to an rw, not an ro
+#define FAST_IS_RW_POINTER      0x8000000000000000UL
 
 #else
 
@@ -190,7 +173,11 @@
 #define FAST_IS_SWIFT_STABLE  (1UL<<1)
 // data pointer
 #define FAST_DATA_MASK        0xfffffffcUL
-
+#define DEBUG_DATA_MASK       FAST_DATA_MASK
+// flags mask
+#define FAST_FLAGS_MASK       0x00000003UL
+// no fast RW pointer flag on 32-bit
+#define FAST_IS_RW_POINTER    0
 #endif // __LP64__
 
 // The Swift ABI requires that these bits be defined like this on all platforms.
@@ -209,6 +196,21 @@ struct swift_class_t;
 
 enum Atomicity { Atomic = true, NotAtomic = false };
 enum IMPEncoding { Encoded = true, Raw = false };
+
+// Strip TBI bits. We'll only use the top four bits at most so only strip those.
+// Does nothing on targets that don't have TBI.
+static inline void *stripTBI(void *p) {
+#if __arm64__
+    return (void *)((uintptr_t)p & 0x0fffffffffffffff);
+#else
+    return p;
+#endif
+}
+
+static inline void try_free(const void *p)
+{
+    if (p && malloc_size(p)) free((void *)p);
+}
 
 struct bucket_t {
 private:
@@ -232,10 +234,11 @@ private:
         if (!newImp) return 0;
 #if CACHE_IMP_ENCODING == CACHE_IMP_ENCODING_PTRAUTH
         return (uintptr_t)
-            ptrauth_auth_and_resign(newImp,
-                                    ptrauth_key_function_pointer, 0,
-                                    ptrauth_key_process_dependent_code,
-                                    modifierForSEL(base, newSel, cls));
+        bitcast_auth_and_resign(void *, newImp,
+                                ptrauth_key_function_pointer,
+                                ptrauth_function_pointer_type_discriminator(IMP),
+                                ptrauth_key_process_dependent_code,
+                                modifierForSEL(base, newSel, cls));
 #elif CACHE_IMP_ENCODING == CACHE_IMP_ENCODING_ISA_XOR
         return (uintptr_t)newImp ^ (uintptr_t)cls;
 #elif CACHE_IMP_ENCODING == CACHE_IMP_ENCODING_NONE
@@ -272,11 +275,11 @@ public:
         if (!imp) return nil;
 #if CACHE_IMP_ENCODING == CACHE_IMP_ENCODING_PTRAUTH
         SEL sel = _sel.load(memory_order_relaxed);
-        return (IMP)
-            ptrauth_auth_and_resign((const void *)imp,
-                                    ptrauth_key_process_dependent_code,
-                                    modifierForSEL(base, sel, cls),
-                                    ptrauth_key_function_pointer, 0);
+        return bitcast_auth_and_resign(IMP, imp,
+                                       ptrauth_key_process_dependent_code,
+                                       modifierForSEL(base, sel, cls),
+                                       ptrauth_key_function_pointer,
+                                       ptrauth_function_pointer_type_discriminator(IMP));
 #elif CACHE_IMP_ENCODING == CACHE_IMP_ENCODING_ISA_XOR
         return (IMP)(imp ^ (uintptr_t)cls);
 #elif CACHE_IMP_ENCODING == CACHE_IMP_ENCODING_NONE
@@ -286,33 +289,27 @@ public:
 #endif
     }
 
+    inline void scribbleIMP(uintptr_t value) {
+        _imp.store(value, memory_order_relaxed);
+    }
+
     template <Atomicity, IMPEncoding>
     void set(bucket_t *base, SEL newSel, IMP newImp, Class cls);
 };
 
 /* dyld_shared_cache_builder and obj-C agree on these definitions */
-enum {
-    OBJC_OPT_METHODNAME_START      = 0,
-    OBJC_OPT_METHODNAME_END        = 1,
-    OBJC_OPT_INLINED_METHODS_START = 2,
-    OBJC_OPT_INLINED_METHODS_END   = 3,
-
-    __OBJC_OPT_OFFSETS_COUNT,
-};
-
-#if CONFIG_USE_PREOPT_CACHES
-extern uintptr_t objc_opt_offsets[__OBJC_OPT_OFFSETS_COUNT];
-#endif
-
-/* dyld_shared_cache_builder and obj-C agree on these definitions */
 struct preopt_cache_entry_t {
-    uint32_t sel_offs;
-    uint32_t imp_offs;
+    int64_t raw_imp_offs : 38; // actual IMP offset from the isa >> 2
+    uint64_t sel_offs : 26;
+    
+    inline int64_t imp_offset() const {
+        return raw_imp_offs << 2;
+    }
 };
 
 /* dyld_shared_cache_builder and obj-C agree on these definitions */
 struct preopt_cache_t {
-    int32_t  fallback_class_offset;
+    int64_t  fallback_class_offset;
     union {
         struct {
             uint16_t shift       :  5;
@@ -322,7 +319,9 @@ struct preopt_cache_t {
     };
     uint16_t occupied    : 14;
     uint16_t has_inlines :  1;
-    uint16_t bit_one     :  1;
+    uint16_t padding     :  1;
+    uint32_t unused      : 31;
+    uint32_t bit_one     :  1;
     preopt_cache_entry_t entries[];
 
     inline int capacity() const {
@@ -340,19 +339,50 @@ struct cache_t {
 private:
     explicit_atomic<uintptr_t> _bucketsAndMaybeMask;
     union {
+        // Note: _flags on ARM64 needs to line up with the unused bits of
+        // _originalPreoptCache because we access some flags (specifically
+        // FAST_CACHE_HAS_DEFAULT_CORE and FAST_CACHE_HAS_DEFAULT_AWZ) on
+        // unrealized classes with the assumption that they will start out
+        // as 0.
         struct {
-            explicit_atomic<mask_t>    _maybeMask;
-#if __LP64__
-            uint16_t                   _flags;
-#endif
+#if CACHE_MASK_STORAGE == CACHE_MASK_STORAGE_OUTLINED && !__LP64__
+            // Outlined cache mask storage, 32-bit, we have mask and occupied.
+            explicit_atomic<mask_t>    _mask;
             uint16_t                   _occupied;
+#elif CACHE_MASK_STORAGE == CACHE_MASK_STORAGE_OUTLINED && __LP64__
+            // Outlined cache mask storage, 64-bit, we have mask, occupied, flags.
+            explicit_atomic<mask_t>    _mask;
+            uint16_t                   _occupied;
+            uint16_t                   _flags;
+#   define CACHE_T_HAS_FLAGS 1
+#elif __LP64__
+            // Inline cache mask storage, 64-bit, we have occupied, flags, and
+            // empty space to line up flags with originalPreoptCache.
+            //
+            // Note: the assembly code for objc_release_xN knows about the
+            // location of _flags and the
+            // FAST_CACHE_HAS_CUSTOM_DEALLOC_INITIATION flag within. Any changes
+            // must be applied there as well.
+            uint32_t                   _disguisedPreoptCacheSignature;
+            uint16_t                   _occupied;
+            uint16_t                   _flags;
+#   define CACHE_T_HAS_FLAGS 1
+#else
+            // Inline cache mask storage, 32-bit, we have occupied, flags.
+            uint16_t                   _occupied;
+            uint16_t                   _flags;
+#   define CACHE_T_HAS_FLAGS 1
+#endif
+
         };
-        explicit_atomic<preopt_cache_t *> _originalPreoptCache;
+        explicit_atomic<preopt_cache_t *, PTRAUTH_STR(originalPreoptCache, ptrauth_key_process_independent_data)> _originalPreoptCache;
     };
+
+    // Simple constructor for testing purposes only.
+    cache_t() : _bucketsAndMaybeMask(0) {}
 
 #if CACHE_MASK_STORAGE == CACHE_MASK_STORAGE_OUTLINED
     // _bucketsAndMaybeMask is a buckets_t pointer
-    // _maybeMask is the buckets mask
 
     static constexpr uintptr_t bucketsMask = ~0ul;
     static_assert(!CONFIG_USE_PREOPT_CACHES, "preoptimized caches not supported");
@@ -360,15 +390,14 @@ private:
     static constexpr uintptr_t maskShift = 48;
     static constexpr uintptr_t maxMask = ((uintptr_t)1 << (64 - maskShift)) - 1;
     static constexpr uintptr_t bucketsMask = ((uintptr_t)1 << maskShift) - 1;
-    
-    static_assert(bucketsMask >= MACH_VM_MAX_ADDRESS, "Bucket field doesn't have enough bits for arbitrary pointers.");
+
+    static_assert(bucketsMask >= OBJC_VM_MAX_ADDRESS, "Bucket field doesn't have enough bits for arbitrary pointers.");
 #if CONFIG_USE_PREOPT_CACHES
     static constexpr uintptr_t preoptBucketsMarker = 1ul;
     static constexpr uintptr_t preoptBucketsMask = bucketsMask & ~preoptBucketsMarker;
 #endif
 #elif CACHE_MASK_STORAGE == CACHE_MASK_STORAGE_HIGH_16
     // _bucketsAndMaybeMask is a buckets_t pointer in the low 48 bits
-    // _maybeMask is unused, the mask is stored in the top 16 bits.
 
     // How much the mask is shifted by.
     static constexpr uintptr_t maskShift = 48;
@@ -380,12 +409,12 @@ private:
 
     // The largest mask value we can store.
     static constexpr uintptr_t maxMask = ((uintptr_t)1 << (64 - maskShift)) - 1;
-    
+
     // The mask applied to `_maskAndBuckets` to retrieve the buckets pointer.
     static constexpr uintptr_t bucketsMask = ((uintptr_t)1 << (maskShift - maskZeroBits)) - 1;
-    
+
     // Ensure we have enough bits for the buckets pointer.
-    static_assert(bucketsMask >= MACH_VM_MAX_ADDRESS,
+    static_assert(bucketsMask >= OBJC_VM_MAX_ADDRESS,
             "Bucket field doesn't have enough bits for arbitrary pointers.");
 
 #if CONFIG_USE_PREOPT_CACHES
@@ -415,7 +444,6 @@ private:
 #endif // CONFIG_USE_PREOPT_CACHES
 #elif CACHE_MASK_STORAGE == CACHE_MASK_STORAGE_LOW_4
     // _bucketsAndMaybeMask is a buckets_t pointer in the top 28 bits
-    // _maybeMask is unused, the mask length is stored in the low 4 bits
 
     static constexpr uintptr_t maskBits = 4;
     static constexpr uintptr_t maskMask = (1 << maskBits) - 1;
@@ -441,6 +469,7 @@ private:
     void collect_free(bucket_t *oldBuckets, mask_t oldCapacity);
 
     static bucket_t *emptyBuckets();
+    static bucket_t *mallocBuckets(mask_t newCapacity);
     static bucket_t *allocateBuckets(mask_t newCapacity);
     static bucket_t *emptyBucketsForCapacity(mask_t capacity, bool allocate = true);
     static struct bucket_t * endMarker(struct bucket_t *b, uint32_t cap);
@@ -456,7 +485,7 @@ public:
     Class cls() const;
 
 #if CONFIG_USE_PREOPT_CACHES
-    const preopt_cache_t *preopt_cache() const;
+    const preopt_cache_t *preopt_cache(bool authenticated = true) const;
 #endif
 
     mask_t occupied() const;
@@ -487,7 +516,54 @@ public:
     static void collectNolock(bool collectALot);
     static size_t bytesForCapacity(uint32_t cap);
 
-#if __LP64__
+#if CACHE_T_HAS_FLAGS
+#   if __arm64__
+// class or superclass has .cxx_construct/.cxx_destruct implementation
+//   FAST_CACHE_HAS_CXX_DTOR is the first bit so that setting it in
+//   isa_t::has_cxx_dtor is a single bfi
+#       define FAST_CACHE_HAS_CXX_DTOR       (1<<0)
+#       define FAST_CACHE_HAS_CXX_CTOR       (1<<1)
+// Denormalized RO_META to avoid an indirection
+#       define FAST_CACHE_META               (1<<2)
+#   else
+// Denormalized RO_META to avoid an indirection
+#       define FAST_CACHE_META               (1<<0)
+// class or superclass has .cxx_construct/.cxx_destruct implementation
+//   FAST_CACHE_HAS_CXX_DTOR is chosen to alias with isa_t::has_cxx_dtor
+#       define FAST_CACHE_HAS_CXX_CTOR       (1<<1)
+#       define FAST_CACHE_HAS_CXX_DTOR       (1<<2)
+#endif
+
+// Fast Alloc fields:
+//   This stores the word-aligned size of instances + "ALLOC_DELTA16",
+//   or 0 if the instance size doesn't fit.
+//
+//   These bits occupy the same bits than in the instance size, so that
+//   the size can be extracted with a simple mask operation.
+//
+//   FAST_CACHE_ALLOC_MASK16 allows to extract the instance size rounded
+//   rounded up to the next 16 byte boundary, which is a fastpath for
+//   _objc_rootAllocWithZone()
+
+// The code in fastInstanceSize/setFastInstanceSize is not quite right for
+// 32-bit, so we currently only enable this for 64-bit.
+#   if __LP64__
+#       define FAST_CACHE_ALLOC_MASK         0x0ff8
+#       define FAST_CACHE_ALLOC_MASK16       0x0ff0
+#       define FAST_CACHE_ALLOC_DELTA16      0x0008
+        // All flags fit within this mask.
+#       define FAST_CACHE_FLAGS_MASK         0xf000
+#   endif
+
+#   define FAST_CACHE_HAS_CUSTOM_DEALLOC_INITIATION (1<<12)
+// class's instances requires raw isa
+#   define FAST_CACHE_REQUIRES_RAW_ISA   (1<<13)
+// class or superclass has default alloc/allocWithZone: implementation
+// Note this is is stored in the metaclass.
+#   define FAST_CACHE_HAS_DEFAULT_AWZ    (1<<14)
+// class or superclass has default new/self/class/respondsToSelector/isKindOfClass
+#   define FAST_CACHE_HAS_DEFAULT_CORE   (1<<15)
+
     bool getBit(uint16_t flags) const {
         return _flags & flags;
     }
@@ -550,6 +626,7 @@ public:
 #endif
 };
 
+static_assert(sizeof(cache_t) == 2 * sizeof(void *), "cache_t must be two words");
 
 // classref_t is unremapped class_t*
 typedef struct classref * classref_t;
@@ -563,17 +640,28 @@ typedef struct classref * classref_t;
 * and adding the offset stored within it. This is a 32-bit signed
 * offset giving ±2GB of range.
 **********************************************************************/
-template <typename T>
+template <typename T, bool isNullable = true>
 struct RelativePointer: nocopy_t {
     int32_t offset;
 
-    T get() const {
-        if (offset == 0)
+    void *getRaw(uintptr_t base) const {
+        if (isNullable && offset == 0)
             return nullptr;
-        uintptr_t base = (uintptr_t)&offset;
         uintptr_t signExtendedOffset = (uintptr_t)(intptr_t)offset;
         uintptr_t pointer = base + signExtendedOffset;
-        return (T)pointer;
+        return (void *)pointer;
+    }
+
+    void *getRaw() const {
+        return getRaw((uintptr_t)&offset);
+    }
+
+    T get(uintptr_t base) const {
+        return (T)getRaw(base);
+    }
+
+    T get() const {
+        return (T)getRaw();
     }
 };
 
@@ -617,11 +705,17 @@ struct entsize_list_tt {
         return entsizeAndFlags & FlagMask;
     }
 
-    Element& getOrEnd(uint32_t i) const { 
+    ALWAYS_INLINE
+    Element& getOrEnd(uint32_t i) const {
         ASSERT(i <= count);
-        return *PointerModifier::modify(*this, (Element *)((uint8_t *)this + sizeof(*this) + i*entsize()));
+        uint32_t iBytes;
+        if (os_mul_overflow(i, entsize(), &iBytes))
+            _objc_fatal("entsize_list_tt overflow: index %" PRIu32 " in list %p with entsize %" PRIu32,
+                        i, this, entsize());
+        return *PointerModifier::modify(*(List *)this, (Element *)((uint8_t *)this + sizeof(*this) + iBytes));
     }
-    Element& get(uint32_t i) const { 
+
+    Element& get(uint32_t i) const {
         ASSERT(i < count);
         return getOrEnd(i);
     }
@@ -631,27 +725,51 @@ struct entsize_list_tt {
     }
     
     static size_t byteSize(uint32_t entsize, uint32_t count) {
-        return sizeof(entsize_list_tt) + count*entsize;
+        // sizeof(entsize_list_tt) + entsize*count
+        uint32_t countBytes;
+        if (os_mul_overflow(count, entsize, &countBytes))
+            _objc_fatal("entsize_list_tt overflow: count %" PRIu32 " with entsize %" PRIu32,
+                        count, entsize);
+        size_t size;
+        if (os_add_overflow(sizeof(entsize_list_tt), countBytes, &size))
+            _objc_fatal("entsize_list_tt overflow: %" PRIu32 " bytes plus list size",
+                        countBytes);
+        return size;
     }
 
-    struct iterator;
-    const iterator begin() const { 
-        return iterator(*static_cast<const List*>(this), 0); 
+    template <bool authenticated>
+    struct iteratorImpl;
+    using iterator = iteratorImpl<false>;
+    using signedIterator = iteratorImpl<true>;
+    const iterator begin() const {
+        return iterator(*static_cast<const List*>(this), 0);
     }
-    iterator begin() { 
-        return iterator(*static_cast<const List*>(this), 0); 
+    iterator begin() {
+        return iterator(*static_cast<const List*>(this), 0);
     }
-    const iterator end() const { 
-        return iterator(*static_cast<const List*>(this), count); 
+    ALWAYS_INLINE
+    const iterator end() const {
+        return iterator(*static_cast<const List*>(this), count);
     }
-    iterator end() { 
-        return iterator(*static_cast<const List*>(this), count); 
+    iterator end() {
+        return iterator(*static_cast<const List*>(this), count);
     }
 
-    struct iterator {
+    const signedIterator signedBegin() const {
+        return signedIterator(*static_cast<const List *>(this), 0);
+    }
+    const signedIterator signedEnd() const {
+        return signedIterator(*static_cast<const List*>(this), count);
+    }
+
+    template <bool authenticated>
+    struct iteratorImpl {
         uint32_t entsize;
         uint32_t index;  // keeping track of this saves a divide in operator-
-        Element* element;
+
+        using ElementPtr = std::conditional_t<authenticated, Element * __ptrauth(ptrauth_key_process_dependent_data, 1, 0xdead), Element *>;
+
+        ElementPtr element;
 
         typedef std::random_access_iterator_tag iterator_category;
         typedef Element value_type;
@@ -659,41 +777,42 @@ struct entsize_list_tt {
         typedef Element* pointer;
         typedef Element& reference;
 
-        iterator() { }
+        iteratorImpl() { }
 
-        iterator(const List& list, uint32_t start = 0)
+        ALWAYS_INLINE
+        iteratorImpl(const List& list, uint32_t start = 0)
             : entsize(list.entsize())
             , index(start)
             , element(&list.getOrEnd(start))
         { }
 
-        const iterator& operator += (ptrdiff_t delta) {
+        const iteratorImpl& operator += (ptrdiff_t delta) {
             element = (Element*)((uint8_t *)element + delta*entsize);
             index += (int32_t)delta;
             return *this;
         }
-        const iterator& operator -= (ptrdiff_t delta) {
+        const iteratorImpl& operator -= (ptrdiff_t delta) {
             element = (Element*)((uint8_t *)element - delta*entsize);
             index -= (int32_t)delta;
             return *this;
         }
-        const iterator operator + (ptrdiff_t delta) const {
-            return iterator(*this) += delta;
+        const iteratorImpl operator + (ptrdiff_t delta) const {
+            return iteratorImpl(*this) += delta;
         }
-        const iterator operator - (ptrdiff_t delta) const {
-            return iterator(*this) -= delta;
-        }
-
-        iterator& operator ++ () { *this += 1; return *this; }
-        iterator& operator -- () { *this -= 1; return *this; }
-        iterator operator ++ (int) {
-            iterator result(*this); *this += 1; return result;
-        }
-        iterator operator -- (int) {
-            iterator result(*this); *this -= 1; return result;
+        const iteratorImpl operator - (ptrdiff_t delta) const {
+            return iteratorImpl(*this) -= delta;
         }
 
-        ptrdiff_t operator - (const iterator& rhs) const {
+        iteratorImpl& operator ++ () { *this += 1; return *this; }
+        iteratorImpl& operator -- () { *this -= 1; return *this; }
+        iteratorImpl operator ++ (int) {
+            iteratorImpl result(*this); *this += 1; return result;
+        }
+        iteratorImpl operator -- (int) {
+            iteratorImpl result(*this); *this -= 1; return result;
+        }
+
+        ptrdiff_t operator - (const iteratorImpl& rhs) const {
             return (ptrdiff_t)this->index - (ptrdiff_t)rhs.index;
         }
 
@@ -702,17 +821,17 @@ struct entsize_list_tt {
 
         operator Element& () const { return *element; }
 
-        bool operator == (const iterator& rhs) const {
+        bool operator == (const iteratorImpl& rhs) const {
             return this->element == rhs.element;
         }
-        bool operator != (const iterator& rhs) const {
+        bool operator != (const iteratorImpl& rhs) const {
             return this->element != rhs.element;
         }
 
-        bool operator < (const iterator& rhs) const {
+        bool operator < (const iteratorImpl& rhs) const {
             return this->element < rhs.element;
         }
-        bool operator > (const iterator& rhs) const {
+        bool operator > (const iteratorImpl& rhs) const {
             return this->element > rhs.element;
         }
     };
@@ -724,9 +843,76 @@ namespace objc {
 static inline bool inSharedCache(uintptr_t ptr);
 }
 
-struct method_t {
-    static const uint32_t smallMethodListFlag = 0x80000000;
+// All shared cache relative method lists names are offsets from this selector.
+extern "C" uintptr_t sharedCacheRelativeMethodBase();
 
+// We have four kinds of methods: small, small direct, big, and big signed. (Big
+// signed is only used on ARM64e.) We distinguish between them using a
+// complicated set of flags and other checks.
+//
+// All methods consist of three values: name (selector), types, and imp. The
+// difference is in how those values are represented:
+//
+// 1. Small methods represent the values as 32-bit offsets relative to the
+//    address of each field. Selectors are an offset to a selref. This
+//    representation is used on disk, and is always emitted as read-only memory.
+// 2. Small direct methods are the same as small methods, except the selector is
+//    an offset to the shared cache's special explodey-head selector. This
+//    representation is used in the shared cache.
+// 3. Big methods represent the values as pointers. This is the original method
+//    list format and was the only format for a long time. On ARM64e, the imp is
+//    signed, but the selector and types are not. This representation is used on
+//    disk, usually when targeting older OSes that don't have support for small
+//    methods, but sometimes when that particular corner of the compiler or
+//    linker just hasn't been upgraded to emit small methods.
+// 4. Big signed methods are the same as big methods, but the selector is
+//    signed. These are used internally by the runtime for dynamically allocated
+//    method lists created by calls like `class_addMethod`.
+//
+// These different kinds must be distinguished in two contexts: method pointers,
+// and method list pointers. Method list pointers are the complicated one, so
+// we'll start there:
+// 1. Small method lists are identified by setting `smallMethodListFlag` in the
+//    method list flags. This flag is set by the compiler.
+// 2. Small direct method lists are additionally identified by being within the
+//    address range of the shared cache.
+// 3. Big methods have no flags set, since they are the historical default.
+// 4. Big signed methods are identified by setting `bigSignedMethodListFlag` in
+//    the method list pointer itself. The runtime sets this flag in the pointer
+//    when creating a new method list at runtime.
+//
+// Method pointers are never emitted by the compiler and exist entirely within
+// the runtime, making this task somewhat simpler. A method's kind is indicated
+// by the lower two bits in the pointer. Methods are always 4-byte aligned so
+// those bits are never set in the pointer value itself.
+//
+// OVERWRITE PROTECTION
+//
+// We protect these values from overwrites on systems with pointer
+// authentication. This protection is multifaceted and not completely obvious.
+// Here's how it works.
+//
+// 1. Method pointers are signed before returning them to clients, and
+//    authenticated when clients pass them in. The signature includes the low
+//    bits that store the kind. An attacker is therefore not able to create a
+//    new method pointer from scratch, nor change the kind of a legitimate
+//    method pointer. Method pointers are not stored in memory in the runtime.
+// 2. Small and small direct method lists are always in read-only memory,
+//    protecting them from any alteration.
+// 3. Big signed method lists are indicated with a flag in the method list
+//    pointer.
+// 4. Method list pointers are signed, preventing forgery of a method list
+//    pointer. This signature includes the big signed method list flag.
+// 5. Big method lists are vulnerable in two ways: the selector is
+//    unauthenticated, and the flags are unauthenticated such that an attacker
+//    could potentially set `smallMethodListFlag` to get a small method list in
+//    mutable memory. We will mitigate this by ensuring the compiler/linker
+//    never emit big method lists.
+// 6. Although big signed method lists do not sign their flags,
+//    `smallMethodListFlag` is ignored when `bigSignedMethodListFlag` is set.
+//    Since `bigSignedMethodListFlag` is authenticated, it cannot be cleared by
+//    an attacker.
+struct method_t {
     method_t(const method_t &other) = delete;
 
     // The representation of a "big" method. This is the traditional
@@ -738,9 +924,51 @@ struct method_t {
         MethodListIMP imp;
     };
 
+    // A "big" method, but name is signed. Used for method lists created at runtime.
+    struct bigSigned {
+        SEL __ptrauth_objc_sel name;
+        const char * ptrauth_method_list_types types;
+        MethodListIMP imp;
+    };
+
+    // ***HACK ----------------------------------------------------------
+
+    // Various things assume big and bigSigned are the same size, make sure we
+    // don't accidentally break that.
+    static_assert(sizeof(struct big) == sizeof(struct bigSigned), "big and bigSigned are expected to be the same size");
+
+
+    enum class Kind {
+        // Note: method_invoke detects small methods by detecting 1 in the low
+        // bit. Any change to that will require a corresponding change to
+        // method_invoke.
+        big = 0,
+
+        // `small` encompasses both small and small direct methods. We
+        // distinguish those cases by doing a range check against the shared
+        // cache.
+        small = 1,
+        bigSigned = 2,
+
+        // ***HACK ----------------------------------------------------------
+    };
+
 private:
-    bool isSmall() const {
-        return ((uintptr_t)this & 1) == 1;
+    static const uintptr_t kindMask = 0x3;
+
+    Kind getKind() const {
+        return Kind((uintptr_t)this & kindMask);
+    }
+
+    void *getPointer() const {
+        return (void *)((uintptr_t)this & ~kindMask);
+    }
+
+    method_t *withKind(Kind kind) {
+        uintptr_t combined = (uintptr_t)this->getPointer() | (uintptr_t)kind;
+        method_t *ret = (method_t *)combined;
+        ASSERT(ret->getKind() == kind);
+        return ret;
     }
 
     // The representation of a "small" method. This stores three
@@ -748,9 +976,9 @@ private:
     struct small {
         // The name field either refers to a selector (in the shared
         // cache) or a selref (everywhere else).
-        RelativePointer<const void *> name;
+        RelativePointer<const void *, /*isNullable*/false> name;
         RelativePointer<const char *> types;
-        RelativePointer<IMP> imp;
+        RelativePointer<IMP, /*isNullable*/false> imp;
 
         bool inSharedCache() const {
             return (CONFIG_SHARED_CACHE_RELATIVE_DIRECT_SELECTORS &&
@@ -759,13 +987,13 @@ private:
     };
 
     small &small() const {
-        ASSERT(isSmall());
-        return *(struct small *)((uintptr_t)this & ~(uintptr_t)1);
+        ASSERT(getKind() == Kind::small);
+        return *(struct small *)getPointer();
     }
 
     IMP remappedImp(bool needsLock) const;
     void remapImp(IMP imp);
-    objc_method_description *getSmallDescription() const;
+    objc_method_description *getCachedDescription() const;
 
 public:
     static const auto bigSize = sizeof(struct big);
@@ -778,36 +1006,111 @@ public:
     struct pointer_modifier {
         template <typename ListType>
         static method_t *modify(const ListType &list, method_t *ptr) {
-            if (list.flags() & smallMethodListFlag)
-                return (method_t *)((uintptr_t)ptr | 1);
-            return ptr;
+            return ptr->withKind(list.listKind());
         }
     };
 
     big &big() const {
-        ASSERT(!isSmall());
-        return *(struct big *)this;
+        ASSERT(getKind() == Kind::big);
+        return *(struct big *)getPointer();
     }
 
-    SEL name() const {
-        if (isSmall()) {
-            return (small().inSharedCache()
-                    ? (SEL)small().name.get()
-                    : *(SEL *)small().name.get());
-        } else {
-            return big().name;
+    bigSigned &bigSigned() const {
+#if __has_feature(ptrauth_calls)
+        ASSERT(getKind() == Kind::bigSigned);
+#else
+        // Without ptrauth, big and bigSigned are fungible.
+        ASSERT(getKind() == Kind::bigSigned || getKind() == Kind::big);
+#endif
+
+        return *(struct bigSigned *)getPointer();
+    }
+
+
+    ALWAYS_INLINE SEL name() const {
+        switch (getKind()) {
+            case Kind::small:
+                if (small().inSharedCache()) {
+                    return (SEL)small().name.get(sharedCacheRelativeMethodBase());
+                } else {
+                    // Outside of the shared cache, relative methods point to a selRef
+                    return *(SEL *)small().name.get();
+                }
+            case Kind::big:
+                return big().name;
+            case Kind::bigSigned:
+                return bigSigned().name;
         }
     }
+
     const char *types() const {
-        return isSmall() ? small().types.get() : big().types;
+        switch (getKind()) {
+            case Kind::small:
+                return small().types.get();
+            case Kind::big:
+                return big().types;
+            case Kind::bigSigned:
+                return bigSigned().types;
+        }
     }
+
     IMP imp(bool needsLock) const {
-        if (isSmall()) {
-            IMP imp = remappedImp(needsLock);
-            if (!imp)
-                imp = ptrauth_sign_unauthenticated(small().imp.get(),
-                                                   ptrauth_key_function_pointer, 0);
-            return imp;
+        switch (getKind()) {
+            case Kind::small: {
+                IMP smallIMP = (IMP)ptrauth_sign_unauthenticated(small().imp.getRaw(),
+                                                                 ptrauth_key_function_pointer, 0);
+                // We must sign the newly generated function pointer before calling
+                // out to remappedImp(). That call may spill `this` leaving it open
+                // to being overwritten while it's on the stack. By signing first,
+                // we'll spill the signed function pointer instead, which is
+                // resistant to being overwritten.
+                //
+                // The compiler REALLY wants to perform this signing operation after
+                // the call to remappedImp. This asm statement prevents it from
+                // doing that reordering.
+
+                // This used to say
+                //
+                //   asm ("": : "r" (smallIMP) :);
+                //
+                // but in general it seems that isn't sufficient to discourage
+                // the compiler from fusing the PAC and AUT instructions and
+                // inadvertently bypassing PAC.
+                //
+                // Telling the compiler we're futzing with smallIMP and might
+                // change it appears to stop it, however.
+                //
+                // (See rdar://110191524)
+
+                asm volatile("" : "=r"(smallIMP) : "0"(smallIMP));
+
+                IMP remappedIMP = remappedImp(needsLock);
+                if (remappedIMP)
+                    return remappedIMP;
+                return smallIMP;
+            }
+            case Kind::big:
+                return big().imp;
+            case Kind::bigSigned:
+                return bigSigned().imp;
+        }
+    }
+
+    // Fetch the IMP as a `void *`. Avoid signing relative IMPs. This
+    // avoids signing oracles in cases where we're just logging the
+    // value. Runtime lock must be held.
+    void *impRaw() const {
+        switch (getKind()) {
+            case Kind::small: {
+                IMP remappedIMP = remappedImp(false);
+                if (remappedIMP)
+                    return (void *)remappedIMP;
+                return small().imp.getRaw();
+            }
+            case Kind::big:
+                return (void *)big().imp;
+            case Kind::bigSigned:
+                return (void *)bigSigned().imp;
         }
 #if defined(DARLING) && __arm64__ && !__has_feature(ptrauth_calls)
         // arm64e binaries sign the IMPs in non-relative method lists (see objc-ptrauth.h).
@@ -819,7 +1122,12 @@ public:
 
     SEL getSmallNameAsSEL() const {
         ASSERT(small().inSharedCache());
-        return (SEL)small().name.get();
+        return (SEL)small().name.get(sharedCacheRelativeMethodBase());
+    }
+
+    int32_t getSmallNameAsSELOffset() const {
+        ASSERT(small().inSharedCache());
+        return small().name.offset;
     }
 
     SEL getSmallNameAsSELRef() const {
@@ -828,40 +1136,75 @@ public:
     }
 
     void setName(SEL name) {
-        if (isSmall()) {
-            ASSERT(!small().inSharedCache());
-            *(SEL *)small().name.get() = name;
-        } else {
-            big().name = name;
+        switch (getKind()) {
+            case Kind::small:
+                ASSERT(!small().inSharedCache());
+                *(SEL *)small().name.get() = name;
+                break;
+            case Kind::big:
+                big().name = name;
+                break;
+            case Kind::bigSigned:
+                bigSigned().name = name;
+                break;
         }
     }
 
     void setImp(IMP imp) {
-        if (isSmall()) {
-            remapImp(imp);
-        } else {
-            big().imp = imp;
+        switch (getKind()) {
+            case Kind::small:
+                remapImp(imp);
+                break;
+            case Kind::big:
+                big().imp = imp;
+                break;
+            case Kind::bigSigned:
+                bigSigned().imp = imp;
+                break;
         }
     }
 
     objc_method_description *getDescription() const {
-        return isSmall() ? getSmallDescription() : (struct objc_method_description *)this;
+        switch (getKind()) {
+            case Kind::small:
+                return getCachedDescription();
+            case Kind::big:
+                return(struct objc_method_description *)getPointer();
+            case Kind::bigSigned:
+                return getCachedDescription();
+        }
     }
 
-    struct SortBySELAddress :
-    public std::binary_function<const struct method_t::big&,
-                                const struct method_t::big&, bool>
+    void tryFreeContents_nolock();
+
+    struct SortBySELAddress
     {
         bool operator() (const struct method_t::big& lhs,
                          const struct method_t::big& rhs)
         { return lhs.name < rhs.name; }
+
+        bool operator() (const struct method_t::bigSigned& lhs,
+                         const struct method_t::bigSigned& rhs)
+        { return lhs.name < rhs.name; }
+
     };
 
     method_t &operator=(const method_t &other) {
-        ASSERT(!isSmall());
-        big().name = other.name();
-        big().types = other.types();
-        big().imp = other.imp(false);
+        switch (getKind()) {
+            case Kind::small:
+                _objc_fatal("Cannot assign to small method %p from method %p", this, &other);
+                break;
+            case Kind::big:
+                big().imp = other.imp(false);
+                big().name = other.name();
+                big().types = other.types();
+                break;
+            case Kind::bigSigned:
+                bigSigned().imp = other.imp(false);
+                bigSigned().name = other.name();
+                bigSigned().types = other.types();
+                break;
+        }
         return *this;
     }
 };
@@ -903,6 +1246,38 @@ struct property_t {
 // method lists. Older runtimes will treat them as part of the entry
 // size!)
 struct method_list_t : entsize_list_tt<method_t, method_list_t, 0xffff0003, method_t::pointer_modifier> {
+#if   __has_feature(ptrauth_calls)
+    // This flag is ORed into method list pointers to indicate that the list is
+    // a big list with signed pointers. Use a bit in TBI so we don't have to
+    // mask it out to use the pointer.
+    static const uintptr_t bigSignedMethodListFlag = 0x8000000000000000;
+#else
+    static const uintptr_t bigSignedMethodListFlag = 0x0;
+#endif
+
+    static const uint32_t smallMethodListFlag = 0x80000000;
+
+    // We don't use this currently, but the shared cache builder sets it, so be
+    // mindful we don't collide.
+    static const uint32_t relativeMethodSelectorsAreDirectFlag = 0x40000000;
+
+    static method_list_t *allocateMethodList(uint32_t count, uint32_t flags) {
+        void *allocation = calloc(method_list_t::byteSize(count,
+                                                          method_t::bigSize), 1);
+
+        // Place bigSignedMethodListFlag into the new list pointer. TBI ensures
+        // that we can still use the pointer.
+        method_list_t *newlist = (method_list_t *)((uintptr_t)allocation | bigSignedMethodListFlag);
+        newlist->entsizeAndFlags =
+            (uint32_t)sizeof(struct method_t::big) | flags;
+        newlist->count = count;
+        return newlist;
+    }
+    
+    void deallocate() {
+        free(stripTBI(this));
+    }
+
     bool isUniqued() const;
     bool isFixedUp() const;
     void setFixedUp();
@@ -914,29 +1289,214 @@ struct method_list_t : entsize_list_tt<method_t, method_list_t, 0xffff0003, meth
         return i;
     }
 
-    bool isSmallList() const {
-        return flags() & method_t::smallMethodListFlag;
+    method_t::Kind listKind() const {
+        if ((uintptr_t)this & bigSignedMethodListFlag)
+            return method_t::Kind::bigSigned;
+        if (flags() & smallMethodListFlag)
+            return method_t::Kind::small;
+        else {
+            return method_t::Kind::big;
+        }
     }
 
     bool isExpectedSize() const {
-        if (isSmallList())
+        if (listKind() == method_t::Kind::small)
             return entsize() == method_t::smallSize;
         else
             return entsize() == method_t::bigSize;
     }
 
     method_list_t *duplicate() const {
-        method_list_t *dup;
-        if (isSmallList()) {
-            dup = (method_list_t *)calloc(byteSize(method_t::bigSize, count), 1);
-            dup->entsizeAndFlags = method_t::bigSize;
-        } else {
-            dup = (method_list_t *)calloc(this->byteSize(), 1);
-            dup->entsizeAndFlags = this->entsizeAndFlags;
-        }
-        dup->count = this->count;
-        std::copy(begin(), end(), dup->begin());
+        auto begin = signedBegin();
+        auto end = signedEnd();
+
+        uint32_t newFlags = listKind() == method_t::Kind::small ? 0 : flags();
+        method_list_t *dup = allocateMethodList(count, newFlags);
+        std::copy(begin, end, dup->begin());
         return dup;
+    }
+
+    void sortBySELAddress() {
+        switch (listKind()) {
+            case method_t::Kind::small:
+                _objc_fatal("Cannot sort small method list %p", this);
+                break;
+            case method_t::Kind::big:
+                method_t::SortBySELAddress sorter;
+                std::stable_sort(&begin()->big(), &end()->big(), sorter);
+                break;
+            case method_t::Kind::bigSigned:
+                std::stable_sort(&begin()->bigSigned(), &end()->bigSigned(), sorter);
+                break;
+        }
+    }
+
+    struct Ptrauth {
+        static const uint16_t discriminator = 0xC310;
+        static_assert(std::is_same<
+                      void * __ptrauth_objc_method_list_pointer *,
+                      void * __ptrauth(ptrauth_key_method_list_pointer, 1, discriminator) *>::value,
+                      "Method list pointer signing discriminator must match ptrauth.h");
+
+        template <typename T>
+        ALWAYS_INLINE static T *sign (T *ptr, const void *address) {
+            return ptrauth_sign_unauthenticated(ptr,
+                                                ptrauth_key_method_list_pointer,
+                                                ptrauth_blend_discriminator(address,
+                                                                            discriminator));
+        }
+
+        template <typename T>
+        ALWAYS_INLINE static T *auth(T *ptr, const void *address) {
+            (void)address;
+#if __has_feature(ptrauth_calls)
+#   if __BUILDING_OBJCDT__
+            ptr = ptrauth_strip(ptr, ptrauth_key_method_list_pointer);
+#   else
+            if (ptr)
+                ptr = ptrauth_auth_data(ptr,
+                                        ptrauth_key_method_list_pointer,
+                                        ptrauth_blend_discriminator(address,
+                                                                    discriminator));
+#   endif
+#endif
+            return ptr;
+        }
+    };
+};
+
+/// The entries in a relative list-of-lists. Each entry contains an index of the
+/// image its list belongs to, and a relative offset to the list itself. This
+/// layout is ABI with the shared cache.
+struct relative_list_list_entry_t {
+    uint64_t imageIndex: 16;
+    int64_t listOffset: 48;
+    
+    relative_list_list_entry_t(const relative_list_list_entry_t &other) = delete;
+    
+    void *list() const {
+        return (void *)((intptr_t)this + (intptr_t)listOffset);
+    }
+};
+
+/// A relative list-of-lists. This can be a list of method lists, protocol
+/// lists, or property lists. Individual lists within this structure may be
+/// loaded or not loaded. If they are not loaded then they are automatically
+/// skipped during iteration.
+template <typename ResolvedEntry>
+struct relative_list_list_t : entsize_list_tt<relative_list_list_entry_t, relative_list_list_t<ResolvedEntry>, 0> {
+    using Super = entsize_list_tt<relative_list_list_entry_t, relative_list_list_t<ResolvedEntry>, 0>;
+
+    ALWAYS_INLINE
+    bool isLoaded(relative_list_list_entry_t &entry) const {
+#if __BUILDING_OBJCDT__
+        // We should probably try to read the remote process's
+        // objc_debug_headerInfoRWs and use that info here. For now, just
+        // pretend everything is loaded.
+        return true;
+#else
+        // Check if the entry's image is loaded.
+        return objc_debug_headerInfoRWs->headers[entry.imageIndex].getLoaded();
+#endif
+    }
+
+    // An iterator that knows how to iterate over the lists in the list-of-lists
+    // and skip unloaded lists.
+    class ListIterator {
+        const relative_list_list_t<ResolvedEntry> *list;
+        typename Super::iterator wrapped;
+
+        // Move the iterator ahead to the next loaded entry, or until the end of the list.
+        // If the current entry is loaded, the iterator does not move.
+        ALWAYS_INLINE
+        void skipToNextLoaded() {
+            while (wrapped < list->end() && !list->isLoaded(*wrapped)) {
+                ++wrapped;
+            }
+        }
+
+    public:
+        ALWAYS_INLINE
+        ListIterator(typename Super::iterator wrapped, const relative_list_list_t *list) : list(list), wrapped(wrapped) {
+            skipToNextLoaded();
+        }
+
+        ALWAYS_INLINE
+        bool operator==(const ListIterator &other) const {
+            return wrapped == other.wrapped;
+        }
+
+        ALWAYS_INLINE
+        bool operator!=(const ListIterator &other) const {
+            return wrapped != other.wrapped;
+        }
+
+        ALWAYS_INLINE
+        ResolvedEntry *operator*() const {
+            return (ResolvedEntry *)wrapped->list();
+        }
+
+        ALWAYS_INLINE
+        ListIterator &operator++() {
+            ++wrapped;
+            skipToNextLoaded();
+            return *this;
+        }
+
+        ListIterator &operator--() {
+            do {
+                ASSERT(wrapped > list->begin());
+                --wrapped;
+            } while(!list->isLoaded(*wrapped));
+            return *this;
+        }
+
+        size_t operator-(ListIterator other) const {
+            size_t diff = 0;
+            while (other < *this)
+                ++diff, ++other;
+            return diff;
+        }
+
+        bool operator<(const ListIterator &other) const {
+            return wrapped < other.wrapped;
+        }
+    };
+
+    ALWAYS_INLINE
+    ListIterator beginLists() const {
+#if __BUILDING_OBJCDT__
+        return ListIterator(Super::begin(), this);
+#else
+        typename Super::iterator wrapped;
+        if (slowpath(DisablePreattachedCategories)) {
+            // If we contain some elements, then start at the end and move back
+            // one. If we're empty, then just start at the end.
+            wrapped = Super::end();
+            if (this->count > 0)
+                --wrapped;
+        } else {
+            wrapped = Super::begin();
+        }
+        return ListIterator(wrapped, this);
+#endif
+    }
+
+    ALWAYS_INLINE
+    ListIterator endLists() const {
+        return ListIterator(Super::end(), this);
+    }
+
+    uint32_t countLists() const {
+        return (uint32_t)(endLists() - beginLists());
+    }
+
+    ResolvedEntry *lastList() {
+        auto end = endLists();
+        if (end == beginLists())
+            return nullptr;
+        --end;
+        return *end;
     }
 };
 
@@ -976,6 +1536,8 @@ struct protocol_t : objc_object {
     property_list_t *_classProperties;
 
     const char *demangledName();
+    bool hasDemangledName() const;
+    void setDemangledName_locked(const char* name);
 
     const char *nameForLogging() {
         return demangledName();
@@ -1054,14 +1616,12 @@ struct class_ro_t {
     };
 
     explicit_atomic<const char *> name;
-    // With ptrauth, this is signed if it points to a small list, but
-    // may be unsigned if it points to a big list.
-    void *baseMethodList;
-    protocol_list_t * baseProtocols;
+    objc::PointerUnion<method_list_t, relative_list_list_t<method_list_t>, method_list_t::Ptrauth, method_list_t::Ptrauth> baseMethods;
+    objc::PointerUnion<protocol_list_t, relative_list_list_t<protocol_list_t>, PtrauthRaw, PtrauthRaw> baseProtocols;
     const ivar_list_t * ivars;
 
     const uint8_t * weakIvarLayout;
-    property_list_t *baseProperties;
+    objc::PointerUnion<property_list_t, relative_list_list_t<property_list_t>, PtrauthRaw, PtrauthRaw> baseProperties;
 
     // This field exists only when RO_HAS_SWIFT_INITIALIZER is set.
     _objc_swiftMetadataInitializer __ptrauth_objc_method_list_imp _swiftMetadataInitializer_NEVER_USE[0];
@@ -1084,48 +1644,6 @@ struct class_ro_t {
         return name.load(std::memory_order_acquire);
     }
 
-    static const uint16_t methodListPointerDiscriminator = 0xC310;
-#if 0 // FIXME: enable this when we get a non-empty definition of __ptrauth_objc_method_list_pointer from ptrauth.h.
-        static_assert(std::is_same<
-                      void * __ptrauth_objc_method_list_pointer *,
-                      void * __ptrauth(ptrauth_key_method_list_pointer, 1, methodListPointerDiscriminator) *>::value,
-                      "Method list pointer signing discriminator must match ptrauth.h");
-#endif
-
-    method_list_t *baseMethods() const {
-#if __has_feature(ptrauth_calls)
-        method_list_t *ptr = ptrauth_strip((method_list_t *)baseMethodList, ptrauth_key_method_list_pointer);
-        if (ptr == nullptr)
-            return nullptr;
-
-        // Don't auth if the class_ro and the method list are both in the shared cache.
-        // This is secure since they'll be read-only, and this allows the shared cache
-        // to cut down on the number of signed pointers it has.
-        bool roInSharedCache = objc::inSharedCache((uintptr_t)this);
-        bool listInSharedCache = objc::inSharedCache((uintptr_t)ptr);
-        if (roInSharedCache && listInSharedCache)
-            return ptr;
-
-        // Auth all other small lists.
-        if (ptr->isSmallList())
-            ptr = ptrauth_auth_data((method_list_t *)baseMethodList,
-                                    ptrauth_key_method_list_pointer,
-                                    ptrauth_blend_discriminator(&baseMethodList,
-                                                                methodListPointerDiscriminator));
-        return ptr;
-#elif defined(DARLING) && __arm64__
-        // arm64e binaries store a signed method list pointer (see objc-ptrauth.h).
-        return (method_list_t *)_objc_darling_strip_signature((uintptr_t)baseMethodList);
-#else
-        return (method_list_t *)baseMethodList;
-#endif
-    }
-
-    uintptr_t baseMethodListPtrauthData() const {
-        return ptrauth_blend_discriminator(&baseMethodList,
-                                           methodListPointerDiscriminator);
-    }
-
     class_ro_t *duplicate() const {
         bool hasSwiftInitializer = flags & RO_HAS_SWIFT_INITIALIZER;
 
@@ -1139,35 +1657,8 @@ struct class_ro_t {
             ro->_swiftMetadataInitializer_NEVER_USE[0] = this->_swiftMetadataInitializer_NEVER_USE[0];
 
 #if __has_feature(ptrauth_calls)
-        // Re-sign the method list pointer if it was signed.
-        // NOTE: It is possible for a signed pointer to have a signature
-        // that is all zeroes. This is indistinguishable from a raw pointer.
-        // This code will treat such a pointer as signed and re-sign it. A
-        // false positive is safe: method list pointers are either authed or
-        // stripped, so if baseMethods() doesn't expect it to be signed, it
-        // will ignore the signature.
-        void *strippedBaseMethodList = ptrauth_strip(baseMethodList, ptrauth_key_method_list_pointer);
-        void *signedBaseMethodList = ptrauth_sign_unauthenticated(strippedBaseMethodList,
-                                                                  ptrauth_key_method_list_pointer,
-                                                                  baseMethodListPtrauthData());
-        if (baseMethodList == signedBaseMethodList) {
-            ro->baseMethodList = ptrauth_auth_and_resign(baseMethodList,
-                                                         ptrauth_key_method_list_pointer,
-                                                         baseMethodListPtrauthData(),
-                                                         ptrauth_key_method_list_pointer,
-                                                         ro->baseMethodListPtrauthData());
-        } else {
-            // Special case: a class_ro_t in the shared cache pointing to a
-            // method list in the shared cache will not have a signed pointer,
-            // but the duplicate will be expected to have a signed pointer since
-            // it's not in the shared cache. Detect that and sign it.
-            bool roInSharedCache = objc::inSharedCache((uintptr_t)this);
-            bool listInSharedCache = objc::inSharedCache((uintptr_t)strippedBaseMethodList);
-            if (roInSharedCache && listInSharedCache)
-                ro->baseMethodList = ptrauth_sign_unauthenticated(strippedBaseMethodList,
-                                                                  ptrauth_key_method_list_pointer,
-                                                                  ro->baseMethodListPtrauthData());
-        }
+        // Re-sign the method list pointer.
+        ro->baseMethods = baseMethods;
 #endif
 
         return ro;
@@ -1192,7 +1683,7 @@ struct class_ro_t {
 *
 * Element is the underlying metadata type (e.g. method_t)
 * List is the metadata's list type (e.g. method_list_t)
-* List is a template applied to Element to make Element*. Useful for
+* Ptr is a template applied to Element to make Element*. Useful for
 * applying qualifiers to the pointer type.
 *
 * A list_array_tt has one of three values:
@@ -1205,6 +1696,7 @@ struct class_ro_t {
 **********************************************************************/
 template <typename Element, typename List, template<typename> class Ptr>
 class list_array_tt {
+public:
     struct array_t {
         uint32_t count;
         Ptr<List> lists[0];
@@ -1217,20 +1709,166 @@ class list_array_tt {
         }
     };
 
+    // An iterator over the lists in the list array.
+    class ListIterator {
+        // A pointer to the list array this iterator was created from. Its
+        // storage type is used to discriminate what kind of underlying iterator
+        // we use, and the original array is also needed to implement
+        // operator--.
+        const list_array_tt *listArray;
+
+        // The iterator has three representations, depending on the
+        // representation of the list array it was created from.
+        union {
+            // When the array contains a single list, the iterator is just a
+            // pointer to a list. The end iterator is represented with NULL.
+            Ptr<List> listPtr;
+
+            // When the array contains a C array of lists, the iterator is a
+            // pointer to an entry in that array, with the end iterator being
+            // off the end of the array.
+            Ptr<List> *listPtrPtr;
+
+            // When the representation is a relative list-of-lists, then the
+            // iterator is the that ListIterator type.
+            typename relative_list_list_t<List>::ListIterator listListIterator;
+        };
+
+        ListIterator(const list_array_tt *list) : listArray(list) {}
+
+    public:
+        ListIterator(const ListIterator &other) {
+            listArray = other.listArray;
+            if (listArray->storage.template is<List *>())
+                listPtr = other.listPtr;
+            else if (listArray->storage.template is<array_t *>())
+                listPtrPtr = other.listPtrPtr;
+            else if (listArray->storage.template is<relative_list_list_t<List> *>())
+                listListIterator = other.listListIterator;
+        }
+
+        ALWAYS_INLINE
+        static ListIterator begin(const list_array_tt *list) {
+            ListIterator iter{list};
+            if (List *mlist = list->storage.template dyn_cast<List *>())
+                iter.listPtr = mlist;
+            else if (list->storage.isNull())
+                iter.listPtr = nullptr;
+            else if (array_t *array = list->storage.template dyn_cast<array_t *>())
+                iter.listPtrPtr = &array->lists[0];
+            else if (auto *listList = list->storage.template dyn_cast<relative_list_list_t<List> *>())
+                iter.listListIterator = listList->beginLists();
+            return iter;
+        }
+
+        ALWAYS_INLINE
+        static ListIterator end(const list_array_tt *list) {
+            ListIterator iter{list};
+            if (list->storage.template is<List *>())
+                iter.listPtr = nullptr;
+            if (array_t *array = list->storage.template dyn_cast<array_t *>())
+                iter.listPtrPtr = &array->lists[array->count];
+            if (auto *listList = list->storage.template dyn_cast<relative_list_list_t<List> *>())
+                iter.listListIterator = listList->endLists();
+            return iter;
+        }
+
+        ALWAYS_INLINE
+        Ptr<List> operator*() const {
+            if (listArray->storage.template is<List *>())
+                return listPtr;
+            if (listArray->storage.template is<array_t *>())
+                return *listPtrPtr;
+            if (listArray->storage.template is<relative_list_list_t<List> *>())
+                return *listListIterator;
+            return nullptr;
+        }
+
+        ALWAYS_INLINE
+        bool operator==(const ListIterator &other) const {
+            if (listArray != other.listArray)
+                return false;
+
+            if (listArray->storage.template is<List *>())
+                return listPtr == other.listPtr;
+            if (listArray->storage.template is<array_t *>())
+                return listPtrPtr == other.listPtrPtr;
+            if (listArray->storage.template is<relative_list_list_t<List> *>())
+                return listListIterator == other.listListIterator;
+            return false;
+        }
+
+        ALWAYS_INLINE
+        bool operator!=(const ListIterator &other) const {
+            return !(*this == other);
+        }
+
+        bool operator<(const ListIterator &other) const {
+            if (listArray->storage.template is<List *>())
+                return listPtr && !other.listPtr; // null listPtr means it's the end iterator
+            if (listArray->storage.template is<array_t *>())
+                return listPtrPtr < other.listPtrPtr;
+            if (listArray->storage.template is<relative_list_list_t<List> *>())
+                return listListIterator < other.listListIterator;
+            return false;
+        }
+
+        ALWAYS_INLINE
+        ListIterator &operator++() {
+            if (listArray->storage.template is<List *>())
+                listPtr = nullptr;
+            if (listArray->storage.template is<array_t *>())
+                listPtrPtr++;
+            if (listArray->storage.template is<relative_list_list_t<List> *>())
+                ++listListIterator;
+            return *this;
+        }
+
+        ListIterator &operator--() {
+            if (List *mlist = listArray->storage.template dyn_cast<List *>())
+                listPtr = mlist;
+            if (listArray->storage.template is<array_t *>())
+                listPtrPtr--;
+            if (listArray->storage.template is<relative_list_list_t<List> *>())
+                --listListIterator;
+            return *this;
+        }
+    };
+
  protected:
-    class iterator {
-        const Ptr<List> *lists;
-        const Ptr<List> *listsEnd;
-        typename List::iterator m, mEnd;
+    template <bool authenticated>
+    class iteratorImpl {
+        ListIterator lists;
+        ListIterator listsEnd;
+
+        template<bool B>
+        struct InteriorListIterator {
+            using Type = typename List::signedIterator;
+            static Type begin(Ptr<List> ptr) { return ptr->signedBegin(); }
+            static Type end(Ptr<List> ptr) { return ptr->signedEnd(); }
+        };
+        template<>
+        struct InteriorListIterator<false> {
+            using Type = typename List::iterator;
+            static Type begin(Ptr<List> ptr) { return ptr->begin(); }
+            static Type end(Ptr<List> ptr) { return ptr->end(); }
+        };
+        typename InteriorListIterator<authenticated>::Type m, mEnd;
+
+        void skipEmptyLists() {
+            while (lists != listsEnd && (*lists)->count == 0)
+                ++lists;
+        }
 
      public:
-        iterator(const Ptr<List> *begin, const Ptr<List> *end)
+        iteratorImpl(ListIterator begin, ListIterator end)
             : lists(begin), listsEnd(end)
         {
             if (begin != end) {
-                m = (*begin)->begin();
-                mEnd = (*begin)->end();
+                m = InteriorListIterator<authenticated>::begin(*begin);
+                mEnd = InteriorListIterator<authenticated>::end(*begin);
             }
+            skipEmptyLists();
         }
 
         const Element& operator * () const {
@@ -1240,65 +1878,109 @@ class list_array_tt {
             return *m;
         }
 
-        bool operator != (const iterator& rhs) const {
-            if (lists != rhs.lists) return true;
-            if (lists == listsEnd) return false;  // m is undefined
-            if (m != rhs.m) return true;
-            return false;
+        bool operator == (const iteratorImpl& rhs) const {
+            if (lists != rhs.lists) return false;
+            if (lists == listsEnd) return true;  // m is undefined
+            if (m != rhs.m) return false;
+            return true;
         }
 
-        const iterator& operator ++ () {
+        bool operator != (const iteratorImpl& rhs) const {
+            return !(*this == rhs);
+        }
+
+        const iteratorImpl& operator ++ () {
             ASSERT(m != mEnd);
             m++;
             if (m == mEnd) {
                 ASSERT(lists != listsEnd);
-                lists++;
+                ++lists;
+                skipEmptyLists();
                 if (lists != listsEnd) {
-                    m = (*lists)->begin();
-                    mEnd = (*lists)->end();
+                    m = InteriorListIterator<authenticated>::begin(*lists);
+                    mEnd = InteriorListIterator<authenticated>::end(*lists);
+                    RELEASE_ASSERT(m != mEnd, "empty list %p encountered during iteration", (void *)*lists);
                 }
             }
             return *this;
         }
     };
-
- private:
-    union {
-        Ptr<List> list;
-        uintptr_t arrayAndFlag;
-    };
-
-    bool hasArray() const {
-        return arrayAndFlag & 1;
-    }
-
-    array_t *array() const {
-        return (array_t *)(arrayAndFlag & ~1);
-    }
-
-    void setArray(array_t *array) {
-        arrayAndFlag = (uintptr_t)array | 1;
-    }
-
-    void validate() {
-        for (auto cursor = beginLists(), end = endLists(); cursor != end; cursor++)
-            cursor->validate();
-    }
+    using iterator = iteratorImpl<false>;
+    using signedIterator = iteratorImpl<true>;
 
  public:
-    list_array_tt() : list(nullptr) { }
-    list_array_tt(List *l) : list(l) { }
+
+    // The storage type for the PointerUnion4. When we have ptrauth, this is a
+    // uintptr_t signed with our scheme. Otherwise it's a plain uintptr_t.
+    typedef
+#if __has_feature(ptrauth_calls) && !__BUILDING_OBJCDT__
+    __ptrauth_restricted_intptr(ptrauth_key_process_dependent_data, 1, ptrauth_string_discriminator("list_array_tt::storage"))
+#endif
+    uintptr_t StorageTy;
+
+    // A list array has three possible representations: a single list, an array,
+    // or a relative list-of-lists. We use PointerUnion4 to store and
+    // discriminate these types. Since we don't use the fourth type, we use
+    // max_align_t* as a dummy type. (void* upsets the template's static asserts
+    // for the minimum alignment of the underlying types.)
+    objc::PointerUnion4<
+        List*,
+        array_t*,
+        relative_list_list_t<List>*,
+        max_align_t*,
+        StorageTy>
+    storage{(List *)nullptr};
+
+    void validate() const {
+        for (auto cursor = beginLists(), end = endLists(); cursor != end; ++cursor) {
+            // Cursor is an iterator that doesn't provide ->, because it can't
+            // always materialize a pointer to a pointer to a method list.
+            // Instead we do a pretend -> with a combination of * and .
+            (*cursor).validate();
+        }
+    }
+
+    list_array_tt() { }
+    list_array_tt(List *l) : storage(l) { }
+    list_array_tt(relative_list_list_t<List> *l) : storage(l) { }
     list_array_tt(const list_array_tt &other) {
         *this = other;
     }
 
+    template <typename T>
+    list_array_tt(const T &ptrUnion) {
+        if (List *l = ptrUnion.template dyn_cast<List *>())
+            storage.set(l);
+        else if (auto *ll = ptrUnion.template dyn_cast<relative_list_list_t<List> *>())
+            storage.set(ll);
+    }
+
     list_array_tt &operator =(const list_array_tt &other) {
-        if (other.hasArray()) {
-            arrayAndFlag = other.arrayAndFlag;
-        } else {
-            list = other.list;
-        }
+        storage = other.storage;
         return *this;
+    }
+
+    struct ListAlternates {
+        List *oneList;
+
+        Ptr<List> *array;
+        unsigned arrayCount;
+
+        relative_list_list_t<List> *listList;
+    };
+
+    ALWAYS_INLINE
+    ListAlternates listAlternates() const {
+        ListAlternates result = {};
+        result.oneList = storage.template dyn_cast<List *>();
+        result.listList = storage.template dyn_cast<relative_list_list_t<List> *>();
+
+        if (auto array = storage.template dyn_cast<array_t *>()) {
+            result.array = array->lists;
+            result.arrayCount = array->count;
+        }
+
+        return result;
     }
 
     uint32_t count() const {
@@ -1321,100 +2003,174 @@ class list_array_tt {
         return iterator(e, e);
     }
 
-    inline uint32_t countLists(const std::function<const array_t * (const array_t *)> & peek) const {
-        if (hasArray()) {
-            return peek(array())->count;
-        } else if (list) {
-            return 1;
-        } else {
-            return 0;
-        }
+    signedIterator signedBegin() const {
+        return signedIterator(beginLists(), endLists());
     }
 
-    uint32_t countLists() {
-        return countLists([](array_t *x) { return x; });
+    signedIterator signedEnd() const {
+        auto e = endLists();
+        return signedIterator(e, e);
     }
 
-    const Ptr<List>* beginLists() const {
-        if (hasArray()) {
-            return array()->lists;
-        } else {
-            return &list;
-        }
+    ALWAYS_INLINE
+    ListIterator beginLists() const {
+        return ListIterator::begin(this);
     }
 
-    const Ptr<List>* endLists() const {
-        if (hasArray()) {
-            return array()->lists + array()->count;
-        } else if (list) {
-            return &list + 1;
-        } else {
-            return &list;
-        }
+    ALWAYS_INLINE
+    ListIterator endLists() const {
+        return ListIterator::end(this);
     }
 
-    void attachLists(List* const * addedLists, uint32_t addedCount) {
+    // Returns true if the array contains any of the lists passed in.
+    bool containsLists(List* const *lists, uint32_t count) {
+        for (auto iterator = beginLists(); iterator != endLists(); ++iterator)
+            for (uint32_t i = 0; i < count; i++)
+                if (*iterator == lists[i])
+                    return true;
+        return false;
+    }
+
+    // Attach an array of method lists. When preoptimized is true, the lists are
+    // in the relative_list_list_t, so if our storage still points to that then
+    // we skip the attach.
+    void attachLists(List* const * addedLists,
+                     uint32_t addedCount,
+                     bool preoptimized,
+                     const char *logKind) {
         if (addedCount == 0) return;
 
-        if (hasArray()) {
+        // Preoptimized lists don't need to be attached to a relative_list_list_t.
+        // They're already in there.
+        if (preoptimized) {
+            if (auto *listList = storage.template dyn_cast<relative_list_list_t<List> *>()) {
+                if (slowpath(logKind)) {
+                    _objc_inform("PREOPTIMIZATION: not attaching preoptimized "
+                                 "category, class's %s list %p is still original.",
+                                 logKind, listList);
+                }
+                ASSERT(containsLists(addedLists, addedCount));
+                return;
+            } else {
+                if (slowpath(logKind)) {
+                    _objc_inform("PREOPTIMIZATION: copying preoptimized "
+                                 "category, class's %s list has already "
+                                 "been copied.",
+                                 logKind);
+                }
+            }
+        }
+
+        // We shouldn't ever add the same list twice.
+        ASSERT(!containsLists(addedLists, addedCount));
+
+        if (storage.isNull() && addedCount == 1) {
+            // 0 lists -> 1 list
+            storage.set(*addedLists);
+            validate();
+        } else if (storage.isNull() || storage.template is<List *>()) {
+            List *oldList = storage.template dyn_cast<List *>();
+            // 0 or 1 list -> many lists
+            uint32_t oldCount = oldList ? 1 : 0;
+            uint32_t newCount = oldCount + addedCount;
+            array_t *array = (array_t *)malloc(array_t::byteSize(newCount));
+            storage.set(array);
+            array->count = newCount;
+            if (oldList) array->lists[addedCount] = oldList;
+            for (unsigned i = 0; i < addedCount; i++)
+                array->lists[i] = addedLists[i];
+            validate();
+        } else if (array_t *array = storage.template dyn_cast<array_t *>()) {
             // many lists -> many lists
-            uint32_t oldCount = array()->count;
+            uint32_t oldCount = array->count;
             uint32_t newCount = oldCount + addedCount;
             array_t *newArray = (array_t *)malloc(array_t::byteSize(newCount));
             newArray->count = newCount;
-            array()->count = newCount;
 
             for (int i = oldCount - 1; i >= 0; i--)
-                newArray->lists[i + addedCount] = array()->lists[i];
+                newArray->lists[i + addedCount] = array->lists[i];
             for (unsigned i = 0; i < addedCount; i++)
                 newArray->lists[i] = addedLists[i];
-            free(array());
-            setArray(newArray);
+            free(array);
+            storage.set(newArray);
             validate();
-        }
-        else if (!list  &&  addedCount == 1) {
-            // 0 lists -> 1 list
-            list = addedLists[0];
-            validate();
-        } 
-        else {
-            // 1 list -> many lists
-            Ptr<List> oldList = list;
-            uint32_t oldCount = oldList ? 1 : 0;
+        } else if (auto *listList = storage.template dyn_cast<relative_list_list_t<List> *>()) {
+            // list-of-lists -> many lists
+            auto listListBegin = listList->beginLists();
+            uint32_t oldCount = listList->countLists();
             uint32_t newCount = oldCount + addedCount;
-            setArray((array_t *)malloc(array_t::byteSize(newCount)));
-            array()->count = newCount;
-            if (oldList) array()->lists[addedCount] = oldList;
-            for (unsigned i = 0; i < addedCount; i++)
-                array()->lists[i] = addedLists[i];
+            array_t *newArray = (array_t *)malloc(array_t::byteSize(newCount));
+            newArray->count = newCount;
+
+            uint32_t i;
+            for (i = 0; i < addedCount; i++) {
+                newArray->lists[i] = addedLists[i];
+            }
+            for (; i < newCount; i++) {
+                if (slowpath(logKind)) {
+                    _objc_inform("PREOPTIMIZATION: copying preoptimized %s list %p", logKind, *listListBegin);
+                }
+                newArray->lists[i] = *listListBegin;
+                ++listListBegin;
+            }
+            storage.set(newArray);
             validate();
         }
     }
 
-    void tryFree() {
-        if (hasArray()) {
-            for (uint32_t i = 0; i < array()->count; i++) {
-                try_free(array()->lists[i]);
-            }
-            try_free(array());
+    void attachListList(relative_list_list_t<List> *listList) {
+        // We only attach a list-of-lists to an empty array. We never attach one
+        // to an array that already contains other stuff.
+        ASSERT(storage.isNull());
+        storage.set(listList);
+    }
+
+    // Copy the loaded elements of a relative_list_list_t storage into array
+    // storage.
+    void copyListList(unsigned numLoaded) {
+        auto *listList = storage.template dyn_cast<relative_list_list_t<List> *>();
+        ASSERT(listList);
+
+        // It's not possible to have zero loaded lists.
+        ASSERT(numLoaded > 0);
+
+        auto iter = listList->beginLists();
+        if (numLoaded == 1) {
+            storage.set(*iter);
+        } else {
+            array_t *array = (array_t *)malloc(array_t::byteSize(numLoaded));
+            storage.set(array);
+            array->count = numLoaded;
+            for (unsigned i = 0; i < numLoaded; i++, ++iter)
+                array->lists[i] = *iter;
         }
-        else if (list) {
-            try_free(list);
+        validate();
+    }
+
+    void tryFree() {
+        if (array_t *array = storage.template dyn_cast<array_t *>()) {
+            for (uint32_t i = 0; i < array->count; i++) {
+                try_free(stripTBI(array->lists[i]));
+            }
+            try_free(array);
+        }
+        else if (List *list = storage.template dyn_cast<List *>()) {
+            try_free(stripTBI(list));
         }
     }
 
     template<typename Other>
     void duplicateInto(Other &other) {
-        if (hasArray()) {
-            array_t *a = array();
-            other.setArray((array_t *)memdup(a, a->byteSize()));
-            for (uint32_t i = 0; i < a->count; i++) {
-                other.array()->lists[i] = a->lists[i]->duplicate();
+        if (array_t *array = storage.template dyn_cast<array_t *>()) {
+            array_t *otherArray = (array_t *)memdup(array, array->byteSize());
+            other.storage.set(otherArray);
+            for (uint32_t i = 0; i < array->count; i++) {
+                otherArray->lists[i] = array->lists[i]->duplicate();
             }
-        } else if (list) {
-            other.list = list->duplicate();
+        } else if (List *list = storage.template dyn_cast<List *>()) {
+            other.storage.set(list->duplicate());
         } else {
-            other.list = nil;
+            other.storage.set((List *)nullptr);
         }
     }
 };
@@ -1428,16 +2184,14 @@ class method_array_t :
     typedef list_array_tt<method_t, method_list_t, method_list_t_authed_ptr> Super;
 
  public:
-    method_array_t() : Super() { }
-    method_array_t(method_list_t *l) : Super(l) { }
+    using Super::Super;
 
-    const method_list_t_authed_ptr<method_list_t> *beginCategoryMethodLists() const {
+    ListIterator beginCategoryMethodLists() const {
         return beginLists();
     }
     
-    const method_list_t_authed_ptr<method_list_t> *endCategoryMethodLists(Class cls) const;
+    ListIterator endCategoryMethodLists(Class cls) const;
 };
-
 
 class property_array_t : 
     public list_array_tt<property_t, property_list_t, RawPtr>
@@ -1445,8 +2199,7 @@ class property_array_t :
     typedef list_array_tt<property_t, property_list_t, RawPtr> Super;
 
  public:
-    property_array_t() : Super() { }
-    property_array_t(property_list_t *l) : Super(l) { }
+    using Super::Super;
 };
 
 
@@ -1456,8 +2209,7 @@ class protocol_array_t :
     typedef list_array_tt<protocol_ref_t, protocol_list_t, RawPtr> Super;
 
  public:
-    protocol_array_t() : Super() { }
-    protocol_array_t(protocol_list_t *l) : Super(l) { }
+    using Super::Super;
 };
 
 struct class_rw_ext_t {
@@ -1466,7 +2218,7 @@ struct class_rw_ext_t {
     method_array_t methods;
     property_array_t properties;
     protocol_array_t protocols;
-    char *demangledName;
+    const char *demangledName;
     uint32_t version;
 };
 
@@ -1523,7 +2275,7 @@ public:
         do {
             oldf = flags;
             newf = (oldf | set) & ~clear;
-        } while (!OSAtomicCompareAndSwap32Barrier(oldf, newf, (volatile int32_t *)&flags));
+        } while (!CompareAndSwap(oldf, newf, &flags));
     }
 
     class_rw_ext_t *ext() const {
@@ -1560,13 +2312,41 @@ public:
         }
     }
 
-    const method_array_t methods() const {
+    struct MethodListAlternates {
+        method_array_t *array;
+        method_list_t *list;
+        relative_list_list_t<method_list_t> *relativeList;
+    };
+
+    // Get the class's method lists without wrapping the different
+    // representations in a method_array_t. This allows the caller to directly
+    // access the underlying representations and have separate code for them,
+    // rather than relying on the iterator abstraction being sufficiently
+    // optimized. This exists for getMethodNoSuper_nolock to call, other callers
+    // should be able to just use methods().
+    ALWAYS_INLINE
+    MethodListAlternates methodAlternates() const {
+        MethodListAlternates result = {};
         auto v = get_ro_or_rwe();
         if (v.is<class_rw_ext_t *>()) {
-            return v.get<class_rw_ext_t *>(&ro_or_rw_ext)->methods;
+            result.array = &v.get<class_rw_ext_t *>(&ro_or_rw_ext)->methods;
         } else {
-            return method_array_t{v.get<const class_ro_t *>(&ro_or_rw_ext)->baseMethods()};
+            auto &baseMethods = v.get<const class_ro_t *>(&ro_or_rw_ext)->baseMethods;
+            result.list = baseMethods.dyn_cast<method_list_t *>();
+            result.relativeList = baseMethods.dyn_cast<relative_list_list_t<method_list_t> *>();
         }
+        return result;
+    }
+
+    const method_array_t methods() const {
+        auto alternates = methodAlternates();
+        if (auto *array = alternates.array)
+            return *array;
+        if (auto *list = alternates.list)
+            return method_array_t{list};
+        if (auto *relativeList = alternates.relativeList)
+            return method_array_t{relativeList};
+        return method_array_t{};
     }
 
     const property_array_t properties() const {
@@ -1574,7 +2354,8 @@ public:
         if (v.is<class_rw_ext_t *>()) {
             return v.get<class_rw_ext_t *>(&ro_or_rw_ext)->properties;
         } else {
-            return property_array_t{v.get<const class_ro_t *>(&ro_or_rw_ext)->baseProperties};
+            auto &baseProperties = v.get<const class_ro_t *>(&ro_or_rw_ext)->baseProperties;
+            return property_array_t{baseProperties};
         }
     }
 
@@ -1583,72 +2364,210 @@ public:
         if (v.is<class_rw_ext_t *>()) {
             return v.get<class_rw_ext_t *>(&ro_or_rw_ext)->protocols;
         } else {
-            return protocol_array_t{v.get<const class_ro_t *>(&ro_or_rw_ext)->baseProtocols};
+            auto &baseProtocols = v.get<const class_ro_t *>(&ro_or_rw_ext)->baseProtocols;
+            return protocol_array_t{baseProtocols};
         }
     }
 };
 
+namespace objc {
+    extern uintptr_t ptrauth_class_rx_enforce disableEnforceClassRXPtrAuth;
+}
 
 struct class_data_bits_t {
     friend objc_class;
 
     // Values are the FAST_ flags above.
-    uintptr_t bits;
+    // Memory ordering: `bits` stores a pointer to a class_ro_t or class_rw_t.
+    // When storing a new pointer, we do a store-release to ensure that the
+    // pointed-to data is available to readers. The readers do a relaxed load
+    // and rely on the implicit data dependency ordering we get from the
+    // hardware, as LLVM emits an unnecessary barrier when using
+    // std::memory_order_consume. When only modifying flags packed into the
+    // spare bits, a relaxed store can be used.
+    explicit_atomic<uintptr_t> bits;
 private:
     bool getBit(uintptr_t bit) const
     {
-        return bits & bit;
+        return bits.load(std::memory_order_relaxed) & bit;
     }
 
     // Atomically set the bits in `set` and clear the bits in `clear`.
-    // set and clear must not overlap.
+    // set and clear must not overlap.  If the existing bits field is zero,
+    // this function will mark it as using the RW signing scheme.
     void setAndClearBits(uintptr_t set, uintptr_t clear)
     {
+        ASSERT(has_rw_pointer());
         ASSERT((set & clear) == 0);
-        uintptr_t newBits, oldBits = LoadExclusive(&bits);
+        uintptr_t newBits;
+        uintptr_t oldBits = bits.load(std::memory_order_relaxed);
         do {
-            newBits = (oldBits | set) & ~clear;
-        } while (slowpath(!StoreReleaseExclusive(&bits, &oldBits, newBits)));
+            uintptr_t authBits
+                = (uintptr_t)ptrauth_auth_data((class_rw_t *)oldBits,
+                                               CLASS_DATA_BITS_RW_SIGNING_KEY,
+                                               ptrauth_blend_discriminator(&bits,
+                                                                           CLASS_DATA_BITS_RW_DISCRIMINATOR));
+            newBits = (authBits | set) & ~clear;
+            newBits = (uintptr_t)ptrauth_sign_unauthenticated((class_rw_t *)newBits,
+                                                              CLASS_DATA_BITS_RW_SIGNING_KEY,
+                                                              ptrauth_blend_discriminator(&bits,
+                                                                                          CLASS_DATA_BITS_RW_DISCRIMINATOR));
+        } while (slowpath(!bits.compare_exchange_weak(oldBits, newBits, std::memory_order_relaxed, std::memory_order_relaxed)));
     }
 
     void setBits(uintptr_t set) {
-        __c11_atomic_fetch_or((_Atomic(uintptr_t) *)&bits, set, __ATOMIC_RELAXED);
+        setAndClearBits(set, 0);
     }
 
     void clearBits(uintptr_t clear) {
-        __c11_atomic_fetch_and((_Atomic(uintptr_t) *)&bits, ~clear, __ATOMIC_RELAXED);
+        setAndClearBits(0, clear);
     }
 
 public:
 
+    void copyRWFrom(const class_data_bits_t &other) {
+        uintptr_t newValue = (uintptr_t)ptrauth_auth_and_resign((class_rw_t *)other.bits.load(std::memory_order_relaxed),
+                                                                CLASS_DATA_BITS_RW_SIGNING_KEY,
+                                                                ptrauth_blend_discriminator(&other.bits,
+                                                                                            CLASS_DATA_BITS_RW_DISCRIMINATOR),
+                                                                CLASS_DATA_BITS_RW_SIGNING_KEY,
+                                                                ptrauth_blend_discriminator(&bits,
+                                                                                            CLASS_DATA_BITS_RW_DISCRIMINATOR));
+        bits.store(newValue, std::memory_order_release);
+    }
+
+    void copyROFrom(const class_data_bits_t &other, bool authenticate) {
+        ASSERT((flags() & RO_REALIZED) == 0);
+        uintptr_t newBits = other.bits.load(std::memory_order_relaxed);
+        if (authenticate) {
+            newBits = (uintptr_t)ptrauth_auth_and_resign((class_ro_t *)newBits,
+                                                         CLASS_DATA_BITS_RO_SIGNING_KEY,
+                                                         ptrauth_blend_discriminator(&other.bits,
+                                                                                     CLASS_DATA_BITS_RO_DISCRIMINATOR),
+                                                         CLASS_DATA_BITS_RO_SIGNING_KEY,
+                                                         ptrauth_blend_discriminator(&bits,
+                                                                                     CLASS_DATA_BITS_RO_DISCRIMINATOR));
+        }
+        bits.store(newBits, std::memory_order_relaxed);
+    }
+
+    bool has_rw_pointer() const {
+        return has_rw_pointer(bits.load(std::memory_order_relaxed));
+    }
+
+    static bool has_rw_pointer(uintptr_t bits) {
+#if FAST_IS_RW_POINTER
+        return (bool)(bits & FAST_IS_RW_POINTER);
+#else
+        return bits != 0 && (flags(bits) & RW_REALIZED);
+#endif
+    }
+
     class_rw_t* data() const {
-        return (class_rw_t *)(bits & FAST_DATA_MASK);
+        ASSERT(has_rw_pointer());
+        uintptr_t localBits = bits.load(std::memory_order_relaxed);
+#if __BUILDING_OBJCDT__
+        return (class_rw_t *)((uintptr_t)ptrauth_strip((class_rw_t *)localBits,
+                                                           CLASS_DATA_BITS_RW_SIGNING_KEY) & FAST_DATA_MASK);
+#else
+        return (class_rw_t *)((uintptr_t)ptrauth_auth_data((class_rw_t *)localBits,
+                                                           CLASS_DATA_BITS_RW_SIGNING_KEY,
+                                                           ptrauth_blend_discriminator(&bits,
+                                                                                       CLASS_DATA_BITS_RW_DISCRIMINATOR)) & FAST_DATA_MASK);
+#endif
+
     }
     void setData(class_rw_t *newData)
     {
-        ASSERT(!data()  ||  (newData->flags & (RW_REALIZING | RW_FUTURE)));
+        ASSERT(!has_rw_pointer()
+               || (newData->flags & (RW_REALIZING | RW_FUTURE)));
+
+        uintptr_t authedBits;
+
+        uintptr_t localBits = bits.load(std::memory_order_relaxed);
+
+        if (objc::disableEnforceClassRXPtrAuth) {
+            authedBits = (uintptr_t)ptrauth_strip((const void *)localBits,
+                                                  CLASS_DATA_BITS_RW_SIGNING_KEY);
+        } else {
+            if (localBits == 0) {
+                authedBits = 0;
+            } else if (has_rw_pointer(localBits)) {
+                authedBits = (uintptr_t)ptrauth_auth_data((class_rw_t *)localBits,
+                                                          CLASS_DATA_BITS_RW_SIGNING_KEY,
+                                                          ptrauth_blend_discriminator(&bits,
+                                                                                      CLASS_DATA_BITS_RW_DISCRIMINATOR));
+            } else {
+                authedBits = (uintptr_t)ptrauth_auth_data((class_ro_t *)localBits,
+                                                          CLASS_DATA_BITS_RO_SIGNING_KEY,
+                                                          ptrauth_blend_discriminator(&bits,
+                                                                                      CLASS_DATA_BITS_RO_DISCRIMINATOR));
+            }
+        }
+
         // Set during realization or construction only. No locking needed.
         // Use a store-release fence because there may be concurrent
         // readers of data and data's contents.
-        uintptr_t newBits = (bits & ~FAST_DATA_MASK) | (uintptr_t)newData;
-        atomic_thread_fence(memory_order_release);
-        bits = newBits;
+        uintptr_t newBits = ((authedBits & FAST_FLAGS_MASK)
+                             | (uintptr_t)newData
+                             | FAST_IS_RW_POINTER);
+        class_rw_t *signedData
+            = ptrauth_sign_unauthenticated((class_rw_t *)newBits,
+                                           CLASS_DATA_BITS_RW_SIGNING_KEY,
+                                           ptrauth_blend_discriminator(&bits,
+                                                                       CLASS_DATA_BITS_RW_DISCRIMINATOR));
+        bits.store((uintptr_t)signedData, std::memory_order_release);
     }
 
     // Get the class's ro data, even in the presence of concurrent realization.
-    // fixme this isn't really safe without a compiler barrier at least
-    // and probably a memory barrier when realizeClass changes the data field
+    template <Authentication authentication = Authentication::Authenticate>
     const class_ro_t *safe_ro() const {
-        class_rw_t *maybe_rw = data();
-        if (maybe_rw->flags & RW_REALIZED) {
-            // maybe_rw is rw
-            return maybe_rw->ro();
-        } else {
-            // maybe_rw is actually ro
-            return (class_ro_t *)maybe_rw;
+        // Load bits once, then work on that value. This prevents us from seeing
+        // !has_rw_pointer, then concurrently a class_rw_t pointer is stored,
+        // then we try to authenticate it using the RO signing scheme, or return
+        // a class_rw_t* as a class_ro_t* when ptrauth is not enabled.
+        uintptr_t bitsValue = bits.load(std::memory_order_relaxed);
+        if (has_rw_pointer(bitsValue)) {
+            return data()->ro();
         }
+
+        uintptr_t authedBits;
+        if (authentication == Authentication::Strip || objc::disableEnforceClassRXPtrAuth) {
+            authedBits = (uintptr_t)ptrauth_strip((const void *)bitsValue,
+                                                  CLASS_DATA_BITS_RO_SIGNING_KEY);
+        } else {
+            authedBits = (uintptr_t)ptrauth_auth_data((const void *)bitsValue,
+                                                      CLASS_DATA_BITS_RO_SIGNING_KEY,
+                                                      ptrauth_blend_discriminator(&bits,
+                                                                                  CLASS_DATA_BITS_RO_DISCRIMINATOR));
+        }
+
+        return (const class_ro_t *)(authedBits & FAST_DATA_MASK);
     }
 
+    // This intentionally DOES NOT check the signatures
+    static uint32_t flags(uintptr_t bits) {
+        static_assert(offsetof(class_rw_t, flags) == 0
+                      && offsetof(class_ro_t, flags) == 0, "flags at start");
+
+        const uint32_t *pflags;
+
+        /* Optimization; both the process_dependent_data and
+           process_independent_data keys will generate an xpacd
+           instruction.  So there's no need to test whether this
+           is an RO or RW pointer and we can just strip with the
+           RO signing key unconditionally. */
+
+        pflags = ptrauth_strip((const uint32_t *)bits,
+                               CLASS_DATA_BITS_RO_SIGNING_KEY);
+        pflags = (const uint32_t *)((uintptr_t)pflags & FAST_DATA_MASK);
+
+        return *pflags;
+    }
+
+    uint32_t flags() const {
+        return flags(bits.load(std::memory_order_relaxed));
+    }
 #if SUPPORT_INDEXED_ISA
     void setClassArrayIndex(unsigned Idx) {
         // 0 is unused as then we can rely on zero-initialisation from calloc.
@@ -1660,7 +2579,7 @@ public:
     }
 #endif
 
-    unsigned classArrayIndex() {
+    unsigned classArrayIndex() const {
 #if SUPPORT_INDEXED_ISA
         return data()->index;
 #else
@@ -1668,30 +2587,56 @@ public:
 #endif
     }
 
-    bool isAnySwift() {
+    bool isAnySwift() const {
         return isSwiftStable() || isSwiftLegacy();
     }
 
-    bool isSwiftStable() {
+    bool isSwiftStable() const {
         return getBit(FAST_IS_SWIFT_STABLE);
     }
     void setIsSwiftStable() {
         setAndClearBits(FAST_IS_SWIFT_STABLE, FAST_IS_SWIFT_LEGACY);
     }
 
-    bool isSwiftLegacy() {
+    bool isSwiftLegacy() const {
         return getBit(FAST_IS_SWIFT_LEGACY);
     }
     void setIsSwiftLegacy() {
         setAndClearBits(FAST_IS_SWIFT_LEGACY, FAST_IS_SWIFT_STABLE);
     }
 
+    // Only for use on unrealized classes
+    void setIsSwiftStableRO() {
+        uintptr_t authedBits;
+
+        ASSERT(!has_rw_pointer());
+
+        uintptr_t localBits = bits.load(std::memory_order_relaxed);
+        if (objc::disableEnforceClassRXPtrAuth) {
+            authedBits = (uintptr_t)ptrauth_strip((const void *)localBits,
+                                                  CLASS_DATA_BITS_RO_SIGNING_KEY);
+        } else {
+            authedBits = (uintptr_t)ptrauth_auth_data((class_ro_t *)localBits,
+                                                      CLASS_DATA_BITS_RO_SIGNING_KEY,
+                                                      ptrauth_blend_discriminator(&bits,
+                                                                                      CLASS_DATA_BITS_RO_DISCRIMINATOR));
+        }
+
+        uintptr_t newBits = ((authedBits & ~FAST_IS_SWIFT_LEGACY)
+                             | FAST_IS_SWIFT_STABLE);
+        uintptr_t signedBits = (uintptr_t)ptrauth_sign_unauthenticated((class_ro_t *)newBits,
+                                                                       CLASS_DATA_BITS_RO_SIGNING_KEY,
+                                                                       ptrauth_blend_discriminator(&bits,
+                                                                                                   CLASS_DATA_BITS_RO_DISCRIMINATOR));
+        bits.store(signedBits, std::memory_order_relaxed);
+    }
+
     // fixme remove this once the Swift runtime uses the stable bits
-    bool isSwiftStable_ButAllowLegacyForNow() {
+    bool isSwiftStable_ButAllowLegacyForNow() const {
         return isAnySwift();
     }
 
-    _objc_swiftMetadataInitializer swiftMetadataInitializer() {
+    _objc_swiftMetadataInitializer swiftMetadataInitializer() const {
         // This function is called on un-realized classes without
         // holding any locks.
         // Beware of races with other realizers.
@@ -1754,6 +2699,10 @@ struct objc_class : objc_object {
         bits.setData(newData);
     }
 
+    const class_ro_t *safe_ro() const {
+        return bits.safe_ro();
+    }
+
     void setInfo(uint32_t set) {
         ASSERT(isFuture()  ||  isRealized());
         data()->setFlags(set);
@@ -1783,13 +2732,33 @@ struct objc_class : objc_object {
     }
 #else
     bool hasCustomRR() const {
-        return !(bits.data()->flags & RW_HAS_DEFAULT_RR);
+        return !(bits.flags() & RW_HAS_DEFAULT_RR);
     }
     void setHasDefaultRR() {
+        ASSERT(isRealized());
         bits.data()->setFlags(RW_HAS_DEFAULT_RR);
     }
     void setHasCustomRR() {
+        ASSERT(isRealized());
         bits.data()->clearFlags(RW_HAS_DEFAULT_RR);
+    }
+#endif
+
+#if FAST_CACHE_HAS_CUSTOM_DEALLOC_INITIATION
+    bool hasCustomDeallocInitiation() const {
+        return cache.getBit(FAST_CACHE_HAS_CUSTOM_DEALLOC_INITIATION);
+    }
+
+    void setHasCustomDeallocInitiation() {
+        cache.setBit(FAST_CACHE_HAS_CUSTOM_DEALLOC_INITIATION);
+    }
+#else
+    bool hasCustomDeallocInitiation() const {
+        return false;
+    }
+
+    void setHasCustomDeallocInitiation() {
+        _objc_fatal("_class_setCustomDeallocInitiation is not supported on this target");
     }
 #endif
 
@@ -1838,7 +2807,7 @@ struct objc_class : objc_object {
 #endif
 
 #if FAST_CACHE_HAS_CXX_CTOR
-    bool hasCxxCtor() {
+    bool hasCxxCtor() const {
         ASSERT(isRealized());
         return cache.getBit(FAST_CACHE_HAS_CXX_CTOR);
     }
@@ -1846,7 +2815,7 @@ struct objc_class : objc_object {
         cache.setBit(FAST_CACHE_HAS_CXX_CTOR);
     }
 #else
-    bool hasCxxCtor() {
+    bool hasCxxCtor() const {
         ASSERT(isRealized());
         return bits.data()->flags & RW_HAS_CXX_CTOR;
     }
@@ -1856,7 +2825,7 @@ struct objc_class : objc_object {
 #endif
 
 #if FAST_CACHE_HAS_CXX_DTOR
-    bool hasCxxDtor() {
+    bool hasCxxDtor() const {
         ASSERT(isRealized());
         return cache.getBit(FAST_CACHE_HAS_CXX_DTOR);
     }
@@ -1864,7 +2833,7 @@ struct objc_class : objc_object {
         cache.setBit(FAST_CACHE_HAS_CXX_DTOR);
     }
 #else
-    bool hasCxxDtor() {
+    bool hasCxxDtor() const {
         ASSERT(isRealized());
         return bits.data()->flags & RW_HAS_CXX_DTOR;
     }
@@ -1874,21 +2843,21 @@ struct objc_class : objc_object {
 #endif
 
 #if FAST_CACHE_REQUIRES_RAW_ISA
-    bool instancesRequireRawIsa() {
+    bool instancesRequireRawIsa() const {
         return cache.getBit(FAST_CACHE_REQUIRES_RAW_ISA);
     }
     void setInstancesRequireRawIsa() {
         cache.setBit(FAST_CACHE_REQUIRES_RAW_ISA);
     }
 #elif SUPPORT_NONPOINTER_ISA
-    bool instancesRequireRawIsa() {
+    bool instancesRequireRawIsa() const {
         return bits.data()->flags & RW_REQUIRES_RAW_ISA;
     }
     void setInstancesRequireRawIsa() {
         bits.data()->setFlags(RW_REQUIRES_RAW_ISA);
     }
 #else
-    bool instancesRequireRawIsa() {
+    bool instancesRequireRawIsa() const {
         return true;
     }
     void setInstancesRequireRawIsa() {
@@ -1922,37 +2891,37 @@ struct objc_class : objc_object {
     void setDisallowPreoptInlinedSelsRecursively(const char *why) { }
 #endif
 
-    bool canAllocNonpointer() {
+    bool canAllocNonpointer() const {
         ASSERT(!isFuture());
         return !instancesRequireRawIsa();
     }
 
-    bool isSwiftStable() {
+    bool isSwiftStable() const {
         return bits.isSwiftStable();
     }
 
-    bool isSwiftLegacy() {
+    bool isSwiftLegacy() const {
         return bits.isSwiftLegacy();
     }
 
-    bool isAnySwift() {
+    bool isAnySwift() const {
         return bits.isAnySwift();
     }
 
-    bool isSwiftStable_ButAllowLegacyForNow() {
+    bool isSwiftStable_ButAllowLegacyForNow() const {
         return bits.isSwiftStable_ButAllowLegacyForNow();
     }
 
-    uint32_t swiftClassFlags() {
+    uint32_t swiftClassFlags() const {
         return *(uint32_t *)(&bits + 1);
     }
   
-    bool usesSwiftRefcounting() {
+    bool usesSwiftRefcounting() const {
         if (!isSwiftStable()) return false;
         return bool(swiftClassFlags() & 2); //ClassFlags::UsesSwiftRefcounting
     }
 
-    bool canCallSwiftRR() {
+    bool canCallSwiftRR() const {
         // !hasCustomCore() is being used as a proxy for isInitialized(). All
         // classes with Swift refcounting are !hasCustomCore() (unless there are
         // category or swizzling shenanigans), but that bit is not set until a
@@ -1977,7 +2946,7 @@ struct objc_class : objc_object {
     // legacy classes using another bit in the Swift data
     // (ClassFlags::IsSwiftPreStableABI)
 
-    bool isUnfixedBackwardDeployingStableSwift() {
+    bool isUnfixedBackwardDeployingStableSwift() const {
         // Only classes marked as Swift legacy need apply.
         if (!bits.isSwiftLegacy()) return false;
 
@@ -1992,27 +2961,31 @@ struct objc_class : objc_object {
         if (isUnfixedBackwardDeployingStableSwift()) {
             // Class really is stable Swift, pretending to be pre-stable.
             // Fix its lie.
-            bits.setIsSwiftStable();
+
+            // N.B. At this point, bits is *always* a class_ro pointer; we
+            // can't use setIsSwiftStable() because that only works for a
+            // class_rw pointer.
+            bits.setIsSwiftStableRO();
         }
     }
 
-    _objc_swiftMetadataInitializer swiftMetadataInitializer() {
+    _objc_swiftMetadataInitializer swiftMetadataInitializer() const {
         return bits.swiftMetadataInitializer();
     }
 
     // Return YES if the class's ivars are managed by ARC, 
     // or the class is MRC but has ARC-style weak ivars.
-    bool hasAutomaticIvars() {
+    bool hasAutomaticIvars() const {
         return data()->ro()->flags & (RO_IS_ARC | RO_HAS_WEAK_WITHOUT_ARC);
     }
 
     // Return YES if the class's ivars are managed by ARC.
-    bool isARC() {
+    bool isARC() const {
         return data()->ro()->flags & RO_IS_ARC;
     }
 
 
-    bool forbidsAssociatedObjects() {
+    bool forbidsAssociatedObjects() const {
         return (data()->flags & RW_FORBIDS_ASSOCIATED_OBJECTS);
     }
 
@@ -2027,7 +3000,7 @@ struct objc_class : objc_object {
 #if SUPPORT_NONPOINTER_ISA
     // Tracked in non-pointer isas; not tracked otherwise
 #else
-    bool instancesHaveAssociatedObjects() {
+    bool instancesHaveAssociatedObjects() const {
         // this may be an unrealized future class in the CF-bridged case
         ASSERT(isFuture()  ||  isRealized());
         return data()->flags & RW_INSTANCES_HAVE_ASSOCIATED_OBJECTS;
@@ -2040,7 +3013,7 @@ struct objc_class : objc_object {
     }
 #endif
 
-    bool shouldGrowCache() {
+    bool shouldGrowCache() const {
         return true;
     }
 
@@ -2048,8 +3021,8 @@ struct objc_class : objc_object {
         // fixme good or bad for memory use?
     }
 
-    bool isInitializing() {
-        return getMeta()->data()->flags & RW_INITIALIZING;
+    bool isInitializing() const {
+        return getMetaFlags() & RW_INITIALIZING;
     }
 
     void setInitializing() {
@@ -2057,14 +3030,13 @@ struct objc_class : objc_object {
         ISA()->setInfo(RW_INITIALIZING);
     }
 
-    bool isInitialized() {
-        return getMeta()->data()->flags & RW_INITIALIZED;
+    bool isInitialized() const {
+        return getMetaFlags() & RW_INITIALIZED;
     }
 
     void setInitialized();
 
-    bool isLoadable() {
-        ASSERT(isRealized());
+    bool isLoadable() const {
         return true;  // any class registered for +load is definitely loadable
     }
 
@@ -2072,15 +3044,24 @@ struct objc_class : objc_object {
 
     // Locking: To prevent concurrent realization, hold runtimeLock.
     bool isRealized() const {
-        return !isStubClass() && (data()->flags & RW_REALIZED);
+        // Check has_rw_pointer since it's faster than checking the RW_REALIZED
+        // flag when we have FAST_IS_RW_POINTER, and identical to checking the
+        // RW_REALIZED flag otherwise.
+        return !isStubClass() && (bits.has_rw_pointer());
     }
+
+    // Realize the class if needed. Does nothing if the class is already
+    // realized. Acquires runtimeLock to realize the class. The _nolock version
+    // requires the caller to hold runtimeLock.
+    void realizeIfNeeded();
+    void realizeIfNeeded_nolock();
 
     // Returns true if this is an unrealized future class.
     // Locking: To prevent concurrent realization, hold runtimeLock.
     bool isFuture() const {
         if (isStubClass())
             return false;
-        return data()->flags & RW_FUTURE;
+        return bits.flags() & RW_FUTURE;
     }
 
     bool isMetaClass() const {
@@ -2094,27 +3075,36 @@ struct objc_class : objc_object {
     }
 
     // Like isMetaClass, but also valid on un-realized classes
-    bool isMetaClassMaybeUnrealized() {
+    bool isMetaClassMaybeUnrealized() const {
         static_assert(offsetof(class_rw_t, flags) == offsetof(class_ro_t, flags), "flags alias");
         static_assert(RO_META == RW_META, "flags alias");
         if (isStubClass())
             return false;
-        return data()->flags & RW_META;
+        return bits.flags() & RW_META;
     }
 
     // NOT identical to this->ISA when this is a metaclass
-    Class getMeta() {
+    Class getMeta() const {
         if (isMetaClassMaybeUnrealized()) return (Class)this;
         else return this->ISA();
     }
 
-    bool isRootClass() {
+    uint32_t getMetaFlags() const {
+        ASSERT(!isStubClass());
+
+        uint32_t flags = bits.flags();
+        if (flags & RW_META)
+            return flags;
+        return this->ISA()->bits.flags();
+    }
+
+    bool isRootClass() const {
         return getSuperclass() == nil;
     }
-    bool isRootMetaclass() {
+    bool isRootMetaclass() const {
         return ISA() == (Class)this;
     }
-  
+
     // If this class does not have a name already, we can ask Swift to construct one for us.
     const char *installMangledNameForLazilyNamedClass();
 
@@ -2138,7 +3128,17 @@ struct objc_class : objc_object {
 
         return result;
     }
-    
+
+    // Get the class's mangled name, or NULL if it has a lazy name that hasn't
+    // been created yet, WITHOUT authenticating the signed class_ro pointer.
+    // This exists sosely for objc_debug_class_getNameRaw to use.
+    const char *rawUnsafeMangledName() const {
+        // Strip the class_ro pointer instead of authenticating so that we can
+        // handle classes without signed class_ro pointers in the shared cache
+        // even if they haven't been officially loaded yet. rdar://90415774
+        return bits.safe_ro<Authentication::Strip>()->getName();
+    }
+
     const char *demangledName(bool needsLock);
     const char *nameForLogging();
 
@@ -2193,7 +3193,7 @@ struct objc_class : objc_object {
         bits.setClassArrayIndex(Idx);
     }
 
-    unsigned classArrayIndex() {
+    unsigned classArrayIndex() const {
         return bits.classArrayIndex();
     }
 };
@@ -2220,21 +3220,21 @@ struct swift_class_t : objc_class {
 struct category_t {
     const char *name;
     classref_t cls;
-    WrappedPtr<method_list_t, PtrauthStrip> instanceMethods;
-    WrappedPtr<method_list_t, PtrauthStrip> classMethods;
+    WrappedPtr<method_list_t, method_list_t::Ptrauth> instanceMethods;
+    WrappedPtr<method_list_t, method_list_t::Ptrauth> classMethods;
     struct protocol_list_t *protocols;
     struct property_list_t *instanceProperties;
     // Fields below this point are not always present on disk.
     struct property_list_t *_classProperties;
 
-    method_list_t *methodsForMeta(bool isMeta) {
+    method_list_t *methodsForMeta(bool isMeta) const {
         if (isMeta) return classMethods;
         else return instanceMethods;
     }
 
-    property_list_t *propertiesForMeta(bool isMeta, struct header_info *hi);
+    property_list_t *propertiesForMeta(bool isMeta, struct header_info *hi) const;
     
-    protocol_list_t *protocolsForMeta(bool isMeta) {
+    protocol_list_t *protocolsForMeta(bool isMeta) const {
         if (isMeta) return nullptr;
         else return protocols;
     }

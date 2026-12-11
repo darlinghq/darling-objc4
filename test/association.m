@@ -1,7 +1,7 @@
-// TEST_CONFIG
+// TEST_CONFIG MEM=mrc,arc
 
 #include "test.h"
-#include <Foundation/NSObject.h>
+#include <objc/NSObject.h>
 #include <objc/runtime.h>
 #include <objc/objc-internal.h>
 #include <Block.h>
@@ -11,7 +11,6 @@ static int supers;
 static int subs;
 
 static const char *key = "key";
-
 
 @interface Value : NSObject @end
 @interface Super : NSObject @end
@@ -30,7 +29,7 @@ static const char *key = "key";
     RELEASE_VAR(value);
 
     object_setClass(self, [Sub class]);
-    
+
     return self;
 }
 
@@ -110,10 +109,12 @@ static const char *key = "key";
 @end
 
 void TestReleaseLater(void) {
-    int otherObjsCount = 100;
+    enum {
+        otherObjsCount = 100
+    };
     char keys1[otherObjsCount];
     char keys2[otherObjsCount];
-    char laterKey;
+    char laterKey = 0;
 
     __block int normalDeallocs = 0;
     __block int laterDeallocs = 0;
@@ -147,8 +148,8 @@ void TestReleaseLater(void) {
 
 void TestReleaseLaterRemoveAssociations(void) {
 
-    char normalKey;
-    char laterKey;
+    char normalKey = 0;
+    char laterKey = 0;
 
     __block int normalDeallocs = 0;
     __block int laterDeallocs = 0;
@@ -191,10 +192,10 @@ int main()
         }
     });
     testcollect();
-            
-    testassert(supers == 0);
+
+    testassertequal(supers, 0);
     testassert(subs > 0);
-    testassert(subs == values);
+    testassertequal(subs, values);
 
 
     supers = 0;
@@ -210,8 +211,8 @@ int main()
     testcollect();
 
     testassert(supers > 0);
-    testassert(subs == 0);
-    testassert(supers == values);
+    testassertequal(subs, 0);
+    testassertequal(supers, values);
     
     // rdar://44094390 tolerate nil object and nil value
 #pragma clang diagnostic push
@@ -226,6 +227,17 @@ int main()
 
     TestReleaseLater();
     TestReleaseLaterRemoveAssociations();
+
+    // rdar://151234085 Make sure associated objects on dynamically allocated
+    // classes and metaclasses are cleared when they're destroyed.
+    Class dynamicClass = objc_allocateClassPair([NSObject class], "DynamicSubclassForAssociatedObjects", 0);
+    objc_registerClassPair(dynamicClass);
+    Class dynamicMetaclass = object_getClass(dynamicClass);
+    objc_setAssociatedObject(dynamicClass, &key, [NSObject class], OBJC_ASSOCIATION_RETAIN);
+    objc_setAssociatedObject(dynamicMetaclass, &key, [NSObject class], OBJC_ASSOCIATION_RETAIN);
+    objc_disposeClassPair(dynamicClass);
+    testassertnil(objc_getAssociatedObject(dynamicClass, &key));
+    testassertnil(objc_getAssociatedObject(dynamicMetaclass, &key));
 
     succeed(__FILE__);
 }

@@ -1,4 +1,6 @@
 /*
+TEST_CONFIG 
+
 TEST_RUN_OUTPUT
 OK: forkInitialize\.m
 OK: forkInitialize\.m

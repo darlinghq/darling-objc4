@@ -1,4 +1,4 @@
-// TEST_CONFIG
+// TEST_CONFIG 
 
 #include "test.h"
 
@@ -6,7 +6,8 @@
 #include <pthread.h>
 #include <objc/runtime.h>
 #include <objc/objc-sync.h>
-#include <Foundation/NSObject.h>
+#include <objc/NSObject.h>
+
 #include <System/pthread_machdep.h>
 
 // synchronized stress test

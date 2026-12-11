@@ -1,3 +1,4 @@
+// TEST_CONFIG 
 // TEST_CFLAGS -lobjc
 
 #include "test.h"

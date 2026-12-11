@@ -1,8 +1,8 @@
 /*
 TEST_BUILD
-    $C{COMPILE} $DIR/cacheflush0.m -o cacheflush0.dylib -dynamiclib
-    $C{COMPILE} $DIR/cacheflush2.m -x none cacheflush0.dylib -o cacheflush2.dylib -dynamiclib
-    $C{COMPILE} $DIR/cacheflush3.m -x none cacheflush0.dylib -o cacheflush3.dylib -dynamiclib
+    $C{COMPILE} $DIR/cacheflush0.m -install_name $T{DYLIBDIR}/cacheflush0.dylib -o cacheflush0.dylib -dynamiclib
+    $C{COMPILE} $DIR/cacheflush2.m -x none cacheflush0.dylib -install_name $T{DYLIBDIR}/cacheflush2.dylib -o cacheflush2.dylib -dynamiclib
+    $C{COMPILE} $DIR/cacheflush3.m -x none cacheflush0.dylib -install_name $T{DYLIBDIR}/cacheflush3.dylib -o cacheflush3.dylib -dynamiclib
     $C{COMPILE} $DIR/cacheflush.m  -x none cacheflush0.dylib -o cacheflush.exe
 END
 */
