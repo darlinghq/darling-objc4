@@ -42,7 +42,7 @@ enum {
     OBJC_ASSOCIATION_SYSTEM_OBJECT      = _OBJC_ASSOCIATION_SYSTEM_OBJECT, // 1 << 16
 };
 
-spinlock_t AssociationsManagerLock;
+ExplicitInitLock<spinlock_t> AssociationsManagerLock;
 
 namespace objc {
 
@@ -164,7 +164,10 @@ _object_set_associative_reference(id object, const void *key, id value, uintptr_
     // rdar://problem/44094390
     if (!object && !value) return;
 
-    if (object->getIsa()->forbidsAssociatedObjects())
+    Class objectClass = object->getIsa();
+    objectClass->realizeIfNeeded();
+
+    if (objectClass->forbidsAssociatedObjects())
         _objc_fatal("objc_setAssociatedObject called on instance (%p) of class %s which does not allow associated objects", object, object_getClassName(object));
 
     DisguisedPtr<objc_object> disguised{(objc_object *)object};
@@ -224,7 +227,7 @@ _object_set_associative_reference(id object, const void *key, id value, uintptr_
 // raw isa objects (such as OS Objects) that can't track
 // whether they have associated objects.
 void
-_object_remove_assocations(id object, bool deallocating)
+_object_remove_associations(id object, bool deallocating)
 {
     ObjectAssociationMap refs{};
 

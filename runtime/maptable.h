@@ -38,7 +38,31 @@
 
 #include <objc/objc.h>
 
+#if __has_feature(ptrauth_calls)
+#include <ptrauth.h>
+
 __BEGIN_DECLS
+
+#define NXMapTable_ptrauth_prototype \
+    __ptrauth(ptrauth_key_process_independent_data, 1, \
+    ptrauth_string_discriminator("_NXMapTable::prototype"))
+#define NXMapTable_ptrauth_hash \
+    __ptrauth(ptrauth_key_process_independent_code, 1, \
+    ptrauth_string_discriminator("_NXMapTablePrototype::hash"))
+#define NXMapTable_ptrauth_isEqual \
+    __ptrauth(ptrauth_key_process_independent_code, 1, \
+    ptrauth_string_discriminator("_NXMapTablePrototype::isEqual"))
+#define NXMapTable_ptrauth_free \
+    __ptrauth(ptrauth_key_process_independent_code, 1, \
+    ptrauth_string_discriminator("_NXMapTablePrototype::free"))
+#else
+__BEGIN_DECLS
+
+#define NXMapTable_ptrauth_prototype
+#define NXMapTable_ptrauth_hash
+#define NXMapTable_ptrauth_isEqual
+#define NXMapTable_ptrauth_free
+#endif
 
 /***************	Definitions		***************/
 
@@ -48,21 +72,21 @@ __BEGIN_DECLS
 
 typedef struct _NXMapTable {
     /* private data structure; may change */
-    const struct _NXMapTablePrototype	* _Nonnull prototype;
+    const struct _NXMapTablePrototype	* NXMapTable_ptrauth_prototype _Nonnull prototype;
     unsigned	count;
     unsigned	nbBucketsMinusOne;
     void	* _Nullable buckets;
 } NXMapTable OBJC_MAP_AVAILABILITY;
 
-typedef struct _NXMapTablePrototype {
-    unsigned	(* _Nonnull hash)(NXMapTable * _Nonnull,
-                                  const void * _Nullable key);
-    int		(* _Nonnull isEqual)(NXMapTable * _Nonnull,
-                                     const void * _Nullable key1,
-                                     const void * _Nullable key2);
-    void	(* _Nonnull free)(NXMapTable * _Nonnull,
-                                  void * _Nullable key,
-                                  void * _Nullable value);
+typedef struct OBJC_MAP_AVAILABILITY _NXMapTablePrototype {
+    unsigned	(* NXMapTable_ptrauth_hash _Nonnull hash)(NXMapTable * _Nonnull,
+                                                          const void * _Nullable key);
+    int		(* NXMapTable_ptrauth_isEqual _Nonnull isEqual)(NXMapTable * _Nonnull,
+                                                            const void * _Nullable key1,
+                                                            const void * _Nullable key2);
+    void	(* NXMapTable_ptrauth_free _Nonnull free)(NXMapTable * _Nonnull,
+                                                      void * _Nullable key,
+                                                      void * _Nullable value);
     int		style; /* reserved for future expansion; currently 0 */
 } NXMapTablePrototype OBJC_MAP_AVAILABILITY;
     
@@ -80,7 +104,7 @@ typedef struct _NXMapTablePrototype {
 
 OBJC_EXPORT NXMapTable * _Nonnull
 NXCreateMapTableFromZone(NXMapTablePrototype prototype,
-                         unsigned capacity, void * _Nullable z)
+                         unsigned capacity, void * _Nullable zone __unused)
     OBJC_MAP_AVAILABILITY;
 
 OBJC_EXPORT NXMapTable * _Nonnull
@@ -117,13 +141,24 @@ OBJC_EXPORT void * _Nullable
 NXMapGet(NXMapTable * _Nonnull table, const void * _Nullable key)
     OBJC_MAP_AVAILABILITY;
     /* return original corresponding value or NULL.  When NULL need be stored as value, NXMapMember can be used to test for presence */
-	
+
+OBJC_EXPORT void * _Nullable
+NXMapGetWithHash(NXMapTable * _Nonnull table, const void * _Nullable key, unsigned hash)
+    OBJC_MAP_AVAILABILITY;
+    /* Like NXMapGet, except the hash is passed in by the caller. The value MUST match what's returned by the table's hash callback. This allows callers that also need the hash to avoid computing it twice. */
+
 OBJC_EXPORT void * _Nullable
 NXMapInsert(NXMapTable * _Nonnull table, const void * _Nullable key,
             const void * _Nullable value)
     OBJC_MAP_AVAILABILITY;
     /* override preexisting pair; Return previous value or NULL. */
-	
+
+OBJC_EXPORT void * _Nullable
+NXMapInsertWithHash(NXMapTable * _Nonnull table, const void * _Nullable key,
+                    unsigned hash, const void * _Nullable value)
+    OBJC_MAP_AVAILABILITY;
+    /* Like NXMapInsert, except the hash is passed in by the caller. The value MUST match what's returned by the table's hash callback. This allows callers that also need the hash to avoid computing it twice. */
+
 OBJC_EXPORT void * _Nullable
 NXMapRemove(NXMapTable * _Nonnull table, const void * _Nullable key)
     OBJC_MAP_AVAILABILITY;
@@ -165,9 +200,6 @@ OBJC_EXPORT const NXMapTablePrototype NXStrValueMapPrototype
     /* hashing is string hashing;
       isEqual is strcmp;
       free is no-op. */
-OBJC_EXPORT const NXMapTablePrototype NXObjectMapPrototype
-    OBJC2_UNAVAILABLE;
-    /* for objects; uses methods: hash, isEqual:, free, all for key. */
 
 __END_DECLS
 
