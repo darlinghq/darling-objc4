@@ -36,6 +36,7 @@
 #include <Block.h>
 #include <objc/message.h>
 #include <mach/shared_region.h>
+#include <dlfcn.h>
 
 #define newprotocol(p) ((protocol_t *)p)
 
@@ -5719,6 +5720,96 @@ objc_copyClassNamesForImageHeader(const struct mach_header *mh, unsigned int *ou
 
     return copyClassNamesForImage_nolock(hi, outCount);
 }
+
+/***********************************************************************
+* objc_enumerateClasses
+* Calls the block for each class of an image (the caller's, a dlopen handle's,
+* a Mach header's) or of the dynamically registered classes, filtered by name
+* prefix, protocol conformance and superclass. The classes are collected under
+* the lock and the block runs without it. Classes are realized before the
+* protocol and superclass filters look at them.
+**********************************************************************/
+void
+objc_enumerateClasses(const void *image, const char *namePrefix,
+                      Protocol *conformingTo, Class subclassing,
+                      void (^block)(Class aClass, BOOL *stop))
+{
+    Class *classes = nil;
+    unsigned int count = 0;
+
+    if (image == OBJC_DYNAMIC_CLASSES) {
+        // classes that no image defines
+        unsigned int all = 0;
+        Class *list = objc_copyClassList(&all);
+        classes = (Class *)malloc((all + 1) * sizeof(Class));
+        for (unsigned int i = 0; i < all; i++) {
+            if (!class_getImageName(list[i])) classes[count++] = list[i];
+        }
+        free(list);
+    } else {
+        const void *header = image;
+        if (!header) {
+            Dl_info info;
+            if (!dladdr(__builtin_return_address(0), &info)) return;
+            header = info.dli_fbase;
+        }
+        // First as a Mach header; if no loaded image has it, as a dlopen handle.
+        // dyld is asked without runtimeLock held.
+        for (int pass = 0; pass < 2 && !classes; pass++) {
+            if (pass == 1) {
+                if (!image) return;   // the caller's own image has no handle
+                header = _dyld_get_dlopen_image_header((void *)image);
+                if (!header) {
+                    // the main program's handle is not an image handle
+                    header = dlsym((void *)image, "_mh_execute_header");
+                }
+                if (!header) return;
+            }
+            mutex_locker_t lock(runtimeLock);
+            for (header_info *hi = FirstHeader; hi != nil; hi = hi->getNext()) {
+                if (hi->mhdr() == (const headerType *)header) {
+                    classes = copyClassesForImage_nolock(hi, &count);
+                    break;
+                }
+            }
+        }
+        if (!classes) return;
+    }
+
+    // keep the classes that match the name prefix
+    size_t prefixLength = namePrefix ? strlen(namePrefix) : 0;
+    unsigned int kept = 0;
+    for (unsigned int i = 0; i < count; i++) {
+        if (!namePrefix || strncmp(class_getName(classes[i]), namePrefix, prefixLength) == 0) {
+            classes[kept++] = classes[i];
+        }
+    }
+    count = kept;
+
+    if (conformingTo || subclassing) {
+        // the image's classes may be lazily realized; the filters need realized classes
+        mutex_locker_t lock(runtimeLock);
+        for (unsigned int i = 0; i < count; i++) {
+            if (!classes[i]->isRealized()) {
+                classes[i] = realizeClassMaybeSwiftAndLeaveLocked(classes[i], runtimeLock);
+            }
+        }
+    }
+
+    BOOL stop = NO;
+    for (unsigned int i = 0; i < count && !stop; i++) {
+        Class cls = classes[i];
+        if (conformingTo && !class_conformsToProtocol(cls, conformingTo)) continue;
+        if (subclassing) {
+            Class super_ = cls;
+            while (super_ && super_ != subclassing) super_ = class_getSuperclass(super_);
+            if (!super_) continue;
+        }
+        block(cls, &stop);
+    }
+    free(classes);
+}
+
 
 
 /***********************************************************************
