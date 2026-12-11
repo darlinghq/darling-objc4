@@ -1,3 +1,4 @@
+// TEST_CONFIG  LANGUAGE=objc,objc++
 // TEST_CFLAGS -framework Foundation
 
 #import <Foundation/Foundation.h>

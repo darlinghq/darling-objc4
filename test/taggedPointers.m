@@ -1,11 +1,14 @@
 // TEST_CFLAGS -fobjc-weak
 
+#define __APPLE_API_PRIVATE 1
+
 #include "test.h"
 #include <objc/runtime.h>
 #include <objc/objc-internal.h>
 #include <objc/objc-gdb.h>
+#include "../runtime/objc-vm.h"
 #include <dlfcn.h>
-#import <Foundation/NSObject.h>
+#import <objc/NSObject.h>
 
 #if OBJC_HAVE_TAGGED_POINTERS
 
@@ -63,25 +66,25 @@ OBJC_ROOT_CLASS
 
 static void *
 retain_fn(void *self, SEL _cmd __unused) {
-    void * (*fn)(void *) = (typeof(fn))_objc_rootRetain;
+    void * (*fn)(void *) = (typeof(fn))(void *)_objc_rootRetain;
     return fn(self); 
 }
 
 static void 
 release_fn(void *self, SEL _cmd __unused) {
-    void (*fn)(void *) = (typeof(fn))_objc_rootRelease;
+    void (*fn)(void *) = (typeof(fn))(void *)_objc_rootRelease;
     fn(self); 
 }
 
 static void *
 autorelease_fn(void *self, SEL _cmd __unused) { 
-    void * (*fn)(void *) = (typeof(fn))_objc_rootAutorelease;
+    void * (*fn)(void *) = (typeof(fn))(void *)_objc_rootAutorelease;
     return fn(self); 
 }
 
 static unsigned long 
 retaincount_fn(void *self, SEL _cmd __unused) { 
-    unsigned long (*fn)(void *) = (typeof(fn))_objc_rootRetainCount;
+    unsigned long (*fn)(void *) = (typeof(fn))(void *)_objc_rootRetainCount;
     return fn(self); 
 }
 
@@ -307,7 +310,7 @@ void testConstantTaggedPointers(void)
 {
     testConstantTaggedPointerRoundTrip(0);
     testConstantTaggedPointerRoundTrip((void *)sizeof(void *));
-    testConstantTaggedPointerRoundTrip((void *)(MACH_VM_MAX_ADDRESS - sizeof(void *)));
+    testConstantTaggedPointerRoundTrip((void *)(OBJC_VM_MAX_ADDRESS - sizeof(void *)));
 }
 #endif
 
