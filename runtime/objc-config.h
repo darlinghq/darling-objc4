@@ -63,6 +63,7 @@
 #   define SUPPORT_PREOPT 0
 #else
 #   define SUPPORT_PREOPT 1
+#endif
 
 // Define SUPPORT_TAGGED_POINTERS=1 to enable tagged pointer objects
 // Be sure to edit tagged pointer SPI in objc-internal.h as well.
