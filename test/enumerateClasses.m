@@ -46,21 +46,28 @@ int main()
     testassert(count(NULL, "OtherEnum", nil, nil, all + 3, 1) == 1);
     testassert(count(NULL, "Enum", @protocol(EnumProto), nil, all + 1, 2) == 2);
 
-    // subclassing: runtime.h only says the classes "must subclass" the given class, so whether that class
-    // itself is enumerated is not checked
-    __block BOOL sawBase = NO, sawGrandchild = NO, sawOther = NO;
+    // subclassing: the subclasses of the given class, not the class itself (observed on macOS 26.7.3)
+    __block BOOL sawBase = NO, sawChild = NO, sawGrandchild = NO, sawOther = NO;
     objc_enumerateClasses(NULL, "Enum", nil, [EnumChild class], ^(Class cls, BOOL *stop) {
         if (strcmp(class_getName(cls), "EnumBase") == 0) sawBase = YES;
+        if (strcmp(class_getName(cls), "EnumChild") == 0) sawChild = YES;
         if (strcmp(class_getName(cls), "EnumGrandchild") == 0) sawGrandchild = YES;
         if (strcmp(class_getName(cls), "OtherEnumClass") == 0) sawOther = YES;
     });
-    testassert(sawGrandchild && !sawBase && !sawOther);
+    testassert(sawGrandchild && !sawChild && !sawBase && !sawOther);
 
     // the Mach header of the executable and a dlopen handle give the same classes
     const void *header = _dyld_get_image_header(0);
     testassert(count(header, "Enum", nil, nil, all, 3) == 3);
+    // the handle of the main program is not the handle of an image: nothing is enumerated (observed on macOS 26.7.3,
+    // which logs "unable to find mach header for image")
     void *handle = dlopen(NULL, RTLD_NOW);
-    testassert(count(handle, "OtherEnum", nil, nil, all + 3, 1) == 1);
+    __block int viaMainHandle = 0;
+    objc_enumerateClasses(handle, "OtherEnum", nil, nil, ^(Class cls, BOOL *stop) { viaMainHandle++; });
+    testassert(viaMainHandle == 0);
+    // a pointer that is neither a Mach header nor a handle: nothing either
+    objc_enumerateClasses((const void *)0x1234, "Enum", nil, nil, ^(Class cls, BOOL *stop) { viaMainHandle++; });
+    testassert(viaMainHandle == 0);
 
     // the handle of a dylib: its classes, unrealized when filtered by a protocol it declares
     void *dylib = dlopen("enumerateClasses-dylib.dylib", RTLD_NOW);

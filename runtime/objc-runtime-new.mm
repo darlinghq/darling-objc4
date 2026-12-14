@@ -5721,11 +5721,21 @@ objc_copyClassNamesForImageHeader(const struct mach_header *mh, unsigned int *ou
     return copyClassNamesForImage_nolock(hi, outCount);
 }
 
+// Whether the pointer is the Mach header of an image the process has loaded.
+static bool isLoadedImageHeader(const void *header)
+{
+    uint32_t count = _dyld_image_count();
+    for (uint32_t i = 0; i < count; i++) {
+        if ((const void *)_dyld_get_image_header(i) == header) return true;
+    }
+    return false;
+}
+
 /***********************************************************************
 * objc_enumerateClasses
 * Calls the block for each class of an image (the caller's, a dlopen handle's,
 * a Mach header's) or of the dynamically registered classes, filtered by name
-* prefix, protocol conformance and superclass. The classes are collected under
+* prefix, protocol conformance (also through a superclass) and proper superclass. The classes are collected under
 * the lock and the block runs without it. Classes are realized before the
 * protocol and superclass filters look at them.
 **********************************************************************/
@@ -5755,16 +5765,20 @@ objc_enumerateClasses(const void *image, const char *namePrefix,
         }
         // First as a Mach header; if no loaded image has it, as a dlopen handle.
         // dyld is asked without runtimeLock held.
-        for (int pass = 0; pass < 2 && !classes; pass++) {
-            if (pass == 1) {
-                if (!image) return;   // the caller's own image has no handle
-                header = _dyld_get_dlopen_image_header((void *)image);
-                if (!header) {
-                    // the main program's handle is not an image handle
-                    header = dlsym((void *)image, "_mh_execute_header");
-                }
-                if (!header) return;
+        bool known = isLoadedImageHeader(header);
+        if (!known && image) {
+            const void *handleHeader = _dyld_get_dlopen_image_header((void *)image);
+            if (handleHeader) {
+                header = handleHeader;
+                known = true;
             }
+        }
+        if (!known) {
+            // Neither a Mach header nor the handle of a loaded image (dlopen(NULL), the main program's handle, is not one).
+            _objc_inform("unable to find mach header for image");
+            return;
+        }
+        {
             mutex_locker_t lock(runtimeLock);
             for (header_info *hi = FirstHeader; hi != nil; hi = hi->getNext()) {
                 if (hi->mhdr() == (const headerType *)header) {
@@ -5799,9 +5813,17 @@ objc_enumerateClasses(const void *image, const char *namePrefix,
     BOOL stop = NO;
     for (unsigned int i = 0; i < count && !stop; i++) {
         Class cls = classes[i];
-        if (conformingTo && !class_conformsToProtocol(cls, conformingTo)) continue;
+        if (conformingTo) {
+            // a class conforms through its superclasses too
+            bool conforms = false;
+            for (Class c = cls; c && !conforms; c = class_getSuperclass(c)) {
+                conforms = class_conformsToProtocol(c, conformingTo);
+            }
+            if (!conforms) continue;
+        }
         if (subclassing) {
-            Class super_ = cls;
+            // the class itself is not one of its subclasses
+            Class super_ = class_getSuperclass(cls);
             while (super_ && super_ != subclassing) super_ = class_getSuperclass(super_);
             if (!super_) continue;
         }
