@@ -1,0 +1,124 @@
+// Guest test: _objc_beginClassEnumeration() / _objc_enumerateNextClass() /
+// _objc_endClassEnumeration() and objc_enumerateClasses() (objc4-866.9).
+// Every enumeration is bounded: it names the main image and filters by name
+// prefix, protocol or superclass, so no whole-process class list is built.
+#include <objc/NSObject.h>
+#include <objc/runtime.h>
+#include "decls.h"
+#include <mach-o/dyld.h>
+#include <stdio.h>
+#include <string.h>
+
+static int failures;
+static void check(const char *name, int ok)
+{
+    printf("%s: %s\n", ok ? "PASS" : "FAIL", name);
+    if (!ok) failures++;
+}
+
+@protocol LibfixProto
+@end
+
+@interface LibfixBase : NSObject
+@end
+@implementation LibfixBase
+@end
+
+@interface LibfixChild : LibfixBase <LibfixProto>
+@end
+@implementation LibfixChild
+@end
+
+@interface LibfixGrandchild : LibfixChild
+@end
+@implementation LibfixGrandchild
+@end
+
+@interface LibfixOther : NSObject
+@end
+@implementation LibfixOther
+@end
+
+// Names of the classes an enumeration returns, sorted by call order, as one string.
+static void collect(const void *image, const char *prefix, Protocol *proto,
+                    Class super_, char *out, size_t outSize)
+{
+    objc_class_enumerator_t e;
+    out[0] = 0;
+    _objc_beginClassEnumeration(image, prefix, proto, super_, &e);
+    Class c;
+    int guard = 0;
+    while ((c = _objc_enumerateNextClass(&e)) && guard++ < 64) {
+        if (strlen(out) + strlen(class_getName(c)) + 2 < outSize) {
+            strcat(out, class_getName(c));
+            strcat(out, ",");
+        }
+    }
+    _objc_endClassEnumeration(&e);
+}
+
+static int has(const char *list, const char *name)
+{
+    char key[96];
+    snprintf(key, sizeof key, "%s,", name);
+    const char *p = list;
+    while ((p = strstr(p, key))) {
+        if (p == list || p[-1] == ',') return 1;
+        p++;
+    }
+    return 0;
+}
+
+int main(void)
+{
+    const void *image = _dyld_get_image_header(0);   // the main program
+    char got[1024];
+
+    collect(image, "Libfix", NULL, Nil, got, sizeof got);
+    check("prefix finds all four", has(got, "LibfixBase") && has(got, "LibfixChild")
+          && has(got, "LibfixGrandchild") && has(got, "LibfixOther"));
+    check("prefix excludes unrelated names", !has(got, "NSObject"));
+
+    collect(image, "LibfixC", NULL, Nil, got, sizeof got);
+    check("narrower prefix", has(got, "LibfixChild") && !has(got, "LibfixBase") && !has(got, "LibfixOther"));
+
+    collect(image, "Libfix", @protocol(LibfixProto), Nil, got, sizeof got);
+    check("protocol: the adopter and its subclass", has(got, "LibfixChild") && has(got, "LibfixGrandchild")
+          && !has(got, "LibfixBase") && !has(got, "LibfixOther"));
+
+    collect(image, "Libfix", NULL, objc_getClass("LibfixBase"), got, sizeof got);
+    check("subclassing: proper subclasses only", has(got, "LibfixChild") && has(got, "LibfixGrandchild")
+          && !has(got, "LibfixBase") && !has(got, "LibfixOther"));
+
+    collect(image, "NoSuchPrefixAnywhere", NULL, Nil, got, sizeof got);
+    check("no match ends at once", got[0] == 0);
+
+    // The enumerator is usable again after end, and returns Nil forever at the end.
+    objc_class_enumerator_t e;
+    _objc_beginClassEnumeration(image, "LibfixO", NULL, Nil, &e);
+    Class first = _objc_enumerateNextClass(&e);
+    check("first match", first && strcmp(class_getName(first), "LibfixOther") == 0);
+    check("then Nil", _objc_enumerateNextClass(&e) == Nil);
+    check("and still Nil", _objc_enumerateNextClass(&e) == Nil);
+    _objc_endClassEnumeration(&e);
+
+    // The block API, the caller's own image (image == NULL).
+    __block int seen = 0;
+    objc_enumerateClasses(NULL, "Libfix", @protocol(LibfixProto), Nil, ^(Class c, BOOL *stop) {
+        (void)c;
+        seen++;
+    });
+    check("objc_enumerateClasses with the caller's image", seen == 2);
+
+    // Stopping early.
+    __block int calls = 0;
+    objc_enumerateClasses(image, "Libfix", NULL, Nil, ^(Class c, BOOL *stop) {
+        (void)c;
+        calls++;
+        *stop = YES;
+    });
+    check("stop ends the enumeration", calls == 1);
+
+    printf("%s\n", failures ? "FAIL" : "PASS");
+    return failures != 0;
+}
