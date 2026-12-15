@@ -60,8 +60,10 @@ int main(void)
         id big = [[NSObject alloc] init];
         for (unsigned long i = 0; i < n; i++) [big retain];
         check("overflowed retain count is not unique", !objc_isUniquelyReferenced(big));
+        check("the count includes the side table", (unsigned long)[big retainCount] == n + 1);
         for (unsigned long i = 0; i < n; i++) [big release];
-        check("and unique again once released", objc_isUniquelyReferenced(big));
+        check("and back to one once released", (unsigned long)[big retainCount] == 1);
+        check("and unique again", objc_isUniquelyReferenced(big));
         [big release];
     }
     id c = [[CustomRR alloc] init];
@@ -79,6 +81,9 @@ int main(void)
     check("claim nil", objc_claimAutoreleasedReturnValue(nil) == nil);
     [claimed release];
     [d release];
+
+    // From objc4-950: answers NO until the Swift runtime realizes classes eagerly.
+    check("_objc_supportsLazyRealization answers NO", _objc_supportsLazyRealization() == NO);
 
     printf("%s\n", failures ? "FAIL" : "PASS");
     return failures != 0;

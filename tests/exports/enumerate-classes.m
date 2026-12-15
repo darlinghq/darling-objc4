@@ -8,6 +8,7 @@
 #include <mach-o/dyld.h>
 #include <stdio.h>
 #include <string.h>
+#include <malloc/malloc.h>
 
 static int failures;
 static void check(const char *name, int ok)
@@ -71,19 +72,28 @@ static int has(const char *list, const char *name)
 
 // A class never named before the enumeration, so it stays unrealized, whose
 // protocol comes from a category.
-@interface LibfixCatBase : NSObject
+// Its name matches no other prefix used here, so no enumeration realizes it
+// before the category check, which runs first.
+@interface ZzCatBase : NSObject
 @end
-@implementation LibfixCatBase
+@implementation ZzCatBase
 @end
-@interface LibfixCatBase (Adopts) <LibfixProto>
+@interface ZzCatBase (Adopts) <LibfixProto>
 @end
-@implementation LibfixCatBase (Adopts)
+@implementation ZzCatBase (Adopts)
 @end
 
 int main(void)
 {
     const void *image = _dyld_get_image_header(0);   // the main program
     char got[1024];
+
+    // Conformance added by a category on a class that was not realized yet
+    // (the unattached-category branch of the unrealized conformance test).
+    collect(image, "ZzCat", @protocol(LibfixProto), Nil, got, sizeof got);
+    check("protocol adopted by a category", has(got, "ZzCatBase"));
+    collect(image, "ZzCat", NULL, objc_getClass("LibfixOther"), got, sizeof got);
+    check("a class that is not a subclass is excluded", !has(got, "ZzCatBase"));
 
     collect(image, "Libfix", NULL, Nil, got, sizeof got);
     check("prefix finds all four", has(got, "LibfixBase") && has(got, "LibfixChild")
@@ -96,10 +106,6 @@ int main(void)
     collect(image, "Libfix", @protocol(LibfixProto), Nil, got, sizeof got);
     check("protocol: the adopter and its subclass", has(got, "LibfixChild") && has(got, "LibfixGrandchild")
           && !has(got, "LibfixBase") && !has(got, "LibfixOther"));
-
-    // Conformance added by a category on a class that was not realized yet.
-    collect(image, "LibfixCat", @protocol(LibfixProto), Nil, got, sizeof got);
-    check("protocol adopted by a category", has(got, "LibfixCatBase"));
 
     collect(image, "Libfix", NULL, objc_getClass("LibfixBase"), got, sizeof got);
     check("subclassing: proper subclasses only", has(got, "LibfixChild") && has(got, "LibfixGrandchild")
@@ -132,11 +138,16 @@ int main(void)
         _objc_beginClassEnumeration(dynamic, "LibfixDyn", NULL, Nil, &e);
         check("dynamic: begin makes a class list", e.imageClassList != NULL && e.imageClassCount >= 1);
         _objc_endClassEnumeration(&e);
+        malloc_statistics_t before, after;
+        malloc_zone_statistics(NULL, &before);
         for (int i = 0; i < 2000; i++) {
             _objc_beginClassEnumeration(dynamic, "LibfixDyn", NULL, Nil, &e);
             _objc_endClassEnumeration(&e);
         }
-        check("dynamic: 2000 begin/end pairs", 1);
+        malloc_zone_statistics(NULL, &after);
+        // A class list left behind by each pair would add 2000 blocks.
+        check("dynamic: begin/end pairs do not leak the class list",
+              after.blocks_in_use < before.blocks_in_use + 100);
         __block int viaBlock = 0;
         objc_enumerateClasses(dynamic, "LibfixDyn", NULL, Nil, ^(Class c, BOOL *stop) { (void)c; viaBlock++; });
         check("dynamic: objc_enumerateClasses", viaBlock == 1);
