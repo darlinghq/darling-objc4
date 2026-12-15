@@ -5759,21 +5759,26 @@ _objc_beginClassEnumeration(const void * _Nullable image,
         // classes when enumeration starts.
         mutex_locker_t lock(runtimeLock);
 
-        auto set = objc::allocatedClasses.get();
-        Class *dynamicList = (Class *)calloc(sizeof(Class), set.size());
-        size_t dynamicCount = 0;
+        // Walk the table in place (runtimeLock is held): no copy of the set
+        // and no calloc-then-shrink realloc. The list is the only allocation
+        // and _objc_endClassEnumeration frees it.
+        auto &set = objc::allocatedClasses.get();
+        auto isDynamic = [](Class cls) {
+            return (cls->data()->flags & (RW_CONSTRUCTED|RW_META))
+                == RW_CONSTRUCTED;
+        };
 
+        size_t dynamicCount = 0;
         for (Class cls : set) {
-            if ((cls->data()->flags & (RW_CONSTRUCTED|RW_META))
-                == RW_CONSTRUCTED) {
-                dynamicList[dynamicCount++] = cls;
-            }
+            if (isDynamic(cls)) dynamicCount++;
         }
 
-        Class *shrunkList = (Class *)realloc(dynamicList,
-                                             sizeof(Class) * dynamicCount);
-        if (shrunkList)
-            dynamicList = shrunkList;
+        Class *dynamicList = (Class *)calloc(sizeof(Class), dynamicCount ?: 1);
+        size_t filled = 0;
+        for (Class cls : set) {
+            if (isDynamic(cls)) dynamicList[filled++] = cls;
+        }
+        ASSERT(filled == dynamicCount);
 
         enumerator->imageClassList = dynamicList;
         enumerator->imageClassNdx = 0;
