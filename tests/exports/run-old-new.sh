@@ -3,7 +3,7 @@
 # staged one ("new", DYLD_LIBRARY_PATH set for that test binary only).
 # The guest has no timeout(1): each run gets a background kill timer.
 # Build the tests with build.sh into $H/bin and stage the library in $H/stage/usr/lib.
-H=${LIBFIX_OBJC4:-/Volumes/SystemRoot/home/cristi/.claude/xcode-scratch/libfix/objc4}
+H=${LIBFIX_OBJC4:?set LIBFIX_OBJC4 to the guest path of the directory holding bin/ and stage/}
 for t in sel-refcount enumerate-classes load-image2 custom-dealloc-initiation; do
   for v in old new; do
     arg=""; [ $t = load-image2 ] && arg=$H/bin/libfix-loaded-later.dylib
