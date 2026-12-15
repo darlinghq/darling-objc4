@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <malloc/malloc.h>
+#include <stdlib.h>
 
 static int failures;
 static void check(const char *name, int ok)
@@ -138,16 +139,32 @@ int main(void)
         _objc_beginClassEnumeration(dynamic, "LibfixDyn", NULL, Nil, &e);
         check("dynamic: begin makes a class list", e.imageClassList != NULL && e.imageClassCount >= 1);
         _objc_endClassEnumeration(&e);
-        malloc_statistics_t before, after;
-        malloc_zone_statistics(NULL, &before);
-        for (int i = 0; i < 2000; i++) {
+        // Count live malloc blocks around batches of begin/end pairs. A first batch
+        // warms up lazy allocations; a leaked class list would then add one block
+        // per pair to every later batch. A control batch of malloc/free checks that
+        // malloc_zone_statistics counts blocks in use rather than allocations.
+        malloc_statistics_t s0, s1, s2, c0, c1;
+        for (int i = 0; i < 1000; i++) {
             _objc_beginClassEnumeration(dynamic, "LibfixDyn", NULL, Nil, &e);
             _objc_endClassEnumeration(&e);
         }
-        malloc_zone_statistics(NULL, &after);
-        // A class list left behind by each pair would add 2000 blocks.
-        check("dynamic: begin/end pairs do not leak the class list",
-              after.blocks_in_use < before.blocks_in_use + 100);
+        malloc_zone_statistics(NULL, &s0);
+        for (int i = 0; i < 1000; i++) {
+            _objc_beginClassEnumeration(dynamic, "LibfixDyn", NULL, Nil, &e);
+            _objc_endClassEnumeration(&e);
+        }
+        malloc_zone_statistics(NULL, &s1);
+        malloc_zone_statistics(NULL, &c0);
+        for (int i = 0; i < 1000; i++) free(malloc(64));
+        malloc_zone_statistics(NULL, &c1);
+        (void)s2;
+        long grown = (long)s1.blocks_in_use - (long)s0.blocks_in_use;
+        long control = (long)c1.blocks_in_use - (long)c0.blocks_in_use;
+        printf("info: blocks grown by 1000 begin/end pairs: %ld; by 1000 malloc/free: %ld\n", grown, control);
+        if (control >= 500)
+            printf("SKIP: malloc_zone_statistics counts allocations, not blocks in use\n");
+        else
+            check("dynamic: begin/end pairs do not leak the class list", grown < 100);
         __block int viaBlock = 0;
         objc_enumerateClasses(dynamic, "LibfixDyn", NULL, Nil, ^(Class c, BOOL *stop) { (void)c; viaBlock++; });
         check("dynamic: objc_enumerateClasses", viaBlock == 1);
