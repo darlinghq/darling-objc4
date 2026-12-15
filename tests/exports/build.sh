@@ -23,3 +23,6 @@ for t in sel-refcount enumerate-classes load-image2; do
 done
 cc -dynamiclib "$HERE/load-image2-dylib.m" "$LIB" -install_name @rpath/libfix-loaded-later.dylib -o "$OUT/libfix-loaded-later.dylib"
 "$B/src/buildtools/adhoc-sign" --identifier=libfix-loaded-later "$OUT/libfix-loaded-later.dylib"
+# Lubos Dolezel's existing test of _class_setCustomDeallocInitiation (needs Foundation and libdispatch).
+cc -framework Foundation -F"$SDK/System/Library/Frameworks" -F"$SDK/System/Library/Frameworks/CoreServices.framework/Frameworks" -I"$T/framework-include" "$HERE/../custom-dealloc-initiation.m" "$LIB" -o "$OUT/custom-dealloc-initiation"
+"$B/src/buildtools/adhoc-sign" --identifier=libfix-custom-dealloc-initiation "$OUT/custom-dealloc-initiation"
