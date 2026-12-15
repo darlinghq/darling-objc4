@@ -40,6 +40,13 @@ int main(void)
 
     // objc_isUniquelyReferenced
     check("nil is not uniquely referenced", !objc_isUniquelyReferenced(nil));
+    // A tagged pointer is never uniquely referenced (objc4-866.9) and is not
+    // dereferenced: only the tag bit matters.
+#if __arm64__
+    check("a tagged pointer is not uniquely referenced", !objc_isUniquelyReferenced((id)0x8000000000000001UL));
+#else
+    check("a tagged pointer is not uniquely referenced", !objc_isUniquelyReferenced((id)0x1UL));
+#endif
     id o = [[NSObject alloc] init];
     check("a new object is uniquely referenced", objc_isUniquelyReferenced(o));
     [o retain];
@@ -47,6 +54,16 @@ int main(void)
     [o release];
     check("released back to one", objc_isUniquelyReferenced(o));
     [o release];
+    // Enough retains to overflow the inline count into the side table.
+    {
+        const unsigned long n = 1UL << 20;
+        id big = [[NSObject alloc] init];
+        for (unsigned long i = 0; i < n; i++) [big retain];
+        check("overflowed retain count is not unique", !objc_isUniquelyReferenced(big));
+        for (unsigned long i = 0; i < n; i++) [big release];
+        check("and unique again once released", objc_isUniquelyReferenced(big));
+        [big release];
+    }
     id c = [[CustomRR alloc] init];
     customCount = 1;
     check("custom retainCount 1", objc_isUniquelyReferenced(c));

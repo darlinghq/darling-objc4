@@ -69,6 +69,17 @@ static int has(const char *list, const char *name)
     return 0;
 }
 
+// A class never named before the enumeration, so it stays unrealized, whose
+// protocol comes from a category.
+@interface LibfixCatBase : NSObject
+@end
+@implementation LibfixCatBase
+@end
+@interface LibfixCatBase (Adopts) <LibfixProto>
+@end
+@implementation LibfixCatBase (Adopts)
+@end
+
 int main(void)
 {
     const void *image = _dyld_get_image_header(0);   // the main program
@@ -86,6 +97,10 @@ int main(void)
     check("protocol: the adopter and its subclass", has(got, "LibfixChild") && has(got, "LibfixGrandchild")
           && !has(got, "LibfixBase") && !has(got, "LibfixOther"));
 
+    // Conformance added by a category on a class that was not realized yet.
+    collect(image, "LibfixCat", @protocol(LibfixProto), Nil, got, sizeof got);
+    check("protocol adopted by a category", has(got, "LibfixCatBase"));
+
     collect(image, "Libfix", NULL, objc_getClass("LibfixBase"), got, sizeof got);
     check("subclassing: proper subclasses only", has(got, "LibfixChild") && has(got, "LibfixGrandchild")
           && !has(got, "LibfixBase") && !has(got, "LibfixOther"));
@@ -101,6 +116,32 @@ int main(void)
     check("then Nil", _objc_enumerateNextClass(&e) == Nil);
     check("and still Nil", _objc_enumerateNextClass(&e) == Nil);
     _objc_endClassEnumeration(&e);
+
+    // Dynamically registered classes: only those, filtered by prefix.
+    Class dyn = objc_allocateClassPair([NSObject class], "LibfixDynamic", 0);
+    objc_registerClassPair(dyn);
+    Class unregistered = objc_allocateClassPair([NSObject class], "LibfixNotRegistered", 0);
+    {
+        const void *dynamic = (const void *)-1;   // OBJC_DYNAMIC_CLASSES
+        collect(dynamic, "Libfix", NULL, Nil, got, sizeof got);
+        check("dynamic: the registered class appears", has(got, "LibfixDynamic"));
+        check("dynamic: static classes do not", !has(got, "LibfixBase") && !has(got, "LibfixOther"));
+        check("dynamic: an unregistered class does not", !has(got, "LibfixNotRegistered"));
+        // The enumerator owns a class list while it runs; end releases it, and
+        // repeating begin/end must neither crash nor grow without bound.
+        _objc_beginClassEnumeration(dynamic, "LibfixDyn", NULL, Nil, &e);
+        check("dynamic: begin makes a class list", e.imageClassList != NULL && e.imageClassCount >= 1);
+        _objc_endClassEnumeration(&e);
+        for (int i = 0; i < 2000; i++) {
+            _objc_beginClassEnumeration(dynamic, "LibfixDyn", NULL, Nil, &e);
+            _objc_endClassEnumeration(&e);
+        }
+        check("dynamic: 2000 begin/end pairs", 1);
+        __block int viaBlock = 0;
+        objc_enumerateClasses(dynamic, "LibfixDyn", NULL, Nil, ^(Class c, BOOL *stop) { (void)c; viaBlock++; });
+        check("dynamic: objc_enumerateClasses", viaBlock == 1);
+    }
+    objc_disposeClassPair(unregistered);
 
     // The block API, the caller's own image (image == NULL).
     __block int seen = 0;
