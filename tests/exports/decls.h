@@ -5,14 +5,11 @@
 #include <stddef.h>
 
 struct mach_header;
-struct _dyld_section_location_info_s;
 
 extern SEL sel_lookUpByName(const char *name);
 extern bool objc_isUniquelyReferenced(id obj);
 extern id objc_claimAutoreleasedReturnValue(id obj);
 extern BOOL _objc_supportsLazyRealization(void);
-extern void objc_addLoadImageFunc2(void (*func)(const struct mach_header *header,
-                                               struct _dyld_section_location_info_s *info));
 
 typedef struct objc_class_enumerator {
     const void *image;

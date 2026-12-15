@@ -27,7 +27,6 @@
 **********************************************************************/
 
 #include "objc-private.h"
-#include <dlfcn.h>
 #include "objc-loadmethod.h"
 #ifndef DARLING
 #include "objc-bp-assist.h"
@@ -419,14 +418,7 @@ static bool shouldRejectGCImage(const headerType *mhdr)
 
 
 // Swift currently adds 4 callbacks.
-struct loadImageCallback {
-    union {
-        objc_func_loadImage func;
-        objc_func_loadImage2 func2;
-    };
-    uint8_t kind;
-};
-static GlobalSmallVector<loadImageCallback, 4> loadImageCallbacks;
+static GlobalSmallVector<objc_func_loadImage, 4> loadImageFuncs;
 
 void objc_addLoadImageFunc(objc_func_loadImage _Nonnull func) {
     // Not supported on the old runtime. Not that the old runtime is supported anyway.
@@ -439,40 +431,7 @@ void objc_addLoadImageFunc(objc_func_loadImage _Nonnull func) {
     }
     
     // Add it to the vector for future loads.
-    loadImageCallback callback = {
-        .func = func,
-        .kind = 1
-    };
-    loadImageCallbacks.append(callback);
-#endif
-}
-
-// Darling's dyld does not provide the section location metadata that Apple's
-// passes as the second argument, so callbacks receive NULL there. That is valid
-// input to _dyld_lookup_section_info (Apple's dyld-1231 DyldAPIs.cpp:2991 reads
-// the image's own sections when the handle is NULL), the only thing callers such
-// as the Swift runtime (ImageInspectionMachO.cpp) do with it. They call it
-// through a weak reference, assuming it exists whenever this function does, so
-// refuse to register when the process's libdyld does not export it.
-void objc_addLoadImageFunc2(objc_func_loadImage2 _Nonnull func) {
-#if __OBJC2__
-    if (!dlsym(RTLD_DEFAULT, "_dyld_lookup_section_info")) {
-        _objc_fatal("objc_addLoadImageFunc2 requires _dyld_lookup_section_info "
-                    "from libdyld, which this process does not have");
-    }
-    mutex_locker_t lock(runtimeLock);
-
-    // Call it with all the existing images first.
-    for (auto header = FirstHeader; header; header = header->getNext()) {
-        func((const struct mach_header *)header->mhdr(), nullptr);
-    }
-
-    // Add it to the vector for future loads.
-    loadImageCallback callback = {
-        .func2 = func,
-        .kind = 2
-    };
-    loadImageCallbacks.append(callback);
+    loadImageFuncs.append(func);
 #endif
 }
 
@@ -642,18 +601,9 @@ map_images_nolock(unsigned mhCount, const char * const mhPaths[],
     firstTime = NO;
     
     // Call image load funcs after everything is set up.
-    for (auto callback : loadImageCallbacks) {
+    for (auto func : loadImageFuncs) {
         for (uint32_t i = 0; i < mhCount; i++) {
-            switch (callback.kind) {
-                case 1:
-                    callback.func(mhdrs[i]);
-                    break;
-                case 2:
-                    callback.func2(mhdrs[i], nullptr);
-                    break;
-                default:
-                    _objc_fatal("Corrupt load image callback, unknown kind %u, func %p", callback.kind, callback.func);
-            }
+            func(mhdrs[i]);
         }
     }
 }

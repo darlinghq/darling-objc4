@@ -4,9 +4,9 @@
 # The guest has no timeout(1): each run gets a background kill timer.
 # Build the tests with build.sh into $H/bin and stage the library in $H/stage/usr/lib.
 H=${LIBFIX_OBJC4:?set LIBFIX_OBJC4 to the guest path of the directory holding bin/ and stage/}
-for t in sel-refcount enumerate-classes load-image2 custom-dealloc-initiation; do
+for t in sel-refcount enumerate-classes custom-dealloc-initiation; do
   for v in old new; do
-    arg=""; [ $t = load-image2 ] && arg=$H/bin/libfix-loaded-later.dylib
+    arg=""
     if [ $v = new ]; then export DYLD_LIBRARY_PATH=$H/stage/usr/lib; else unset DYLD_LIBRARY_PATH; fi
     $H/bin/$t $arg > /tmp/libfix-objc4-$t-$v.out 2>&1 & p=$!
     ( sleep 60; kill -9 $p 2>/dev/null ) & k=$!

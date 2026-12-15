@@ -264,37 +264,6 @@ sel_lookUpByName(const char * _Nonnull name)
     OBJC_AVAILABLE(11.3, 14.5, 14.5, 7.3, 5.3);
 
 
-/**
- * Function type for a function that is called when an image is loaded.
- *
- * @param header The mach header for the newly loaded image.
- * @param dyldInfo The dyld info for the newly loaded image. Darling's dyld has
- *  no such metadata, so this is always NULL.
- */
-struct _dyld_section_location_info_s;
-struct mach_header;
-typedef void (*objc_func_loadImage2)(const struct mach_header * _Nonnull header,
-                                     struct _dyld_section_location_info_s * _Nullable dyldInfo);
-
-/**
- * Add a function to be called when a new image is loaded. The function is
- * called after ObjC has scanned and fixed up the image. It is called
- * BEFORE +load methods are invoked.
- *
- * When adding a new function, that function is immediately called with all
- * images that are currently loaded. It is then called as needed for images
- * that are loaded afterwards.
- *
- * Note: the function is called with ObjC's internal runtime lock held.
- * Be VERY careful with what the function does to avoid deadlocks or
- * poor performance.
- *
- * @param func The function to add.
- */
-#define OBJC_ADDLOADIMAGEFUNC2_DEFINED 1
-OBJC_EXPORT void objc_addLoadImageFunc2(objc_func_loadImage2 _Nonnull func)
-    OBJC_AVAILABLE(14.0, 17.0, 17.0, 10.0, 8.0);
-
 // True if this runtime supports lazy realization. When true, it is safe to use
 // classes without first explicitly realizing them (messaging them, or calling
 // objc_readClassPair).
