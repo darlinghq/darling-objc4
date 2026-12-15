@@ -5732,32 +5732,232 @@ static bool isLoadedImageHeader(const void *header)
 }
 
 /***********************************************************************
+ * _objc_beginClassEnumeration
+ * Initialize an objc_class_enumerator_t
+ *
+ * Locking: acquires runtimeLock.
+ **********************************************************************/
+void
+_objc_beginClassEnumeration(const void * _Nullable image,
+                            const char * _Nullable namePrefix,
+                            Protocol * _Nullable conformingTo,
+                            Class _Nullable subclassing,
+                            objc_class_enumerator_t * _Nonnull enumerator)
+{
+    memset(enumerator, 0, sizeof(*enumerator));
+
+    enumerator->image = image;
+    enumerator->namePrefix = namePrefix;
+    enumerator->conformingTo = conformingTo;
+    enumerator->subclassing = subclassing;
+
+    if (namePrefix)
+        enumerator->namePrefixLen = strlen(namePrefix);
+
+    if (image == OBJC_DYNAMIC_CLASSES) {
+        // For the dynamic class case, grab a list of dynamically created
+        // classes when enumeration starts.
+        mutex_locker_t lock(runtimeLock);
+
+        auto set = objc::allocatedClasses.get();
+        Class *dynamicList = (Class *)calloc(sizeof(Class), set.size());
+        size_t dynamicCount = 0;
+
+        for (Class cls : set) {
+            if ((cls->data()->flags & (RW_CONSTRUCTED|RW_META))
+                == RW_CONSTRUCTED) {
+                dynamicList[dynamicCount++] = cls;
+            }
+        }
+
+        Class *shrunkList = (Class *)realloc(dynamicList,
+                                             sizeof(Class) * dynamicCount);
+        if (shrunkList)
+            dynamicList = shrunkList;
+
+        enumerator->imageClassList = dynamicList;
+        enumerator->imageClassNdx = 0;
+        enumerator->imageClassCount = dynamicCount;
+    }
+}
+
+/***********************************************************************
+ * _classConformsToProtocol_unrealized
+ * Test if a potentially unrealized class conforms to a protocol,
+ * without realizing it.
+ *
+ * Locking: caller must lock runtimeLock.
+ **********************************************************************/
+bool
+_classConformsToProtocol_unrealized(Class _Nonnull cls,
+                                    Protocol * _Nonnull protocol)
+{
+    runtimeLock.assertLocked();
+
+    protocol_t *proto = newprotocol(protocol);
+    protocol_array_t protocols;
+
+    if (cls->isRealized()) {
+        protocols = cls->data()->protocols();
+    } else {
+        auto ro = cls->bits.safe_ro();
+        protocols = protocol_array_t{ro->baseProtocols};
+    }
+
+    for (const auto& protoRef : protocols) {
+        protocol_t *p = remapProtocol(protoRef);
+        if (p == proto || protocol_conformsToProtocol_nolock(p, proto)) {
+            return true;
+        }
+    }
+
+    if (!cls->isRealized()) {
+        // If the class is unrealized, search for categories that might
+        // conform to the protocol as well
+        bool isMeta = cls->isMetaClassMaybeUnrealized();
+        auto &map = objc::unattachedCategories.get();
+        auto it = map.find(cls);
+
+        if (it != map.end()) {
+            objc::category_list &list = it->second;
+            const locstamped_category_t *cats = list.array();
+            uint32_t catCount = list.count();
+
+            for (uint32_t n = 0; n < catCount; ++n) {
+                protocol_list_t *protoList
+                    = cats[n].cat->protocolsForMeta(isMeta);
+                if (!protoList)
+                    continue;
+
+                for (const auto& protoRef : *protoList) {
+                    protocol_t *p = remapProtocol(protoRef);
+                    if (p == proto
+                        || protocol_conformsToProtocol_nolock(p, proto)) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
+    return false;
+}
+
+/***********************************************************************
+ * _classOrSuperclassConformsToProtocol_unrealized
+ * Test if a potentially unrealized class *or its superclasses*
+ * conform to the specified protocol, without realizing anything.
+ *
+ * Locking: caller must hold runtimeLock.
+ **********************************************************************/
+bool
+_classOrSuperclassConformsToProtocol_unrealized(Class _Nonnull cls,
+                                                Protocol * _Nonnull proto)
+{
+    for (Class tcls = cls; tcls; tcls = remapClass(tcls->getSuperclass())) {
+        if (_classConformsToProtocol_unrealized(tcls, proto))
+            return true;
+    }
+
+    return false;
+}
+
+/***********************************************************************
+ * _objc_enumerateNextClass
+ * Return the next class in an enumeration.
+ *
+ * Locking: acquires runtimeLock.
+ **********************************************************************/
+Class _Nullable
+_objc_enumerateNextClass(objc_class_enumerator_t * _Nonnull enumerator)
+{
+    mutex_locker_t lock(runtimeLock);
+
+    if (!enumerator->imageClassList) {
+        ASSERT(enumerator->image != OBJC_DYNAMIC_CLASSES);
+
+        enumerator->imageClassList
+            = (Class *)_getObjc2ClassList((const headerType *)enumerator->image,
+                                          &enumerator->imageClassCount);
+        if (!enumerator->imageClassList)
+            return nil;
+
+        enumerator->imageClassNdx = 0;
+    }
+
+    while (enumerator->imageClassNdx < enumerator->imageClassCount) {
+        size_t ndx = enumerator->imageClassNdx++;
+        Class cls = remapClass(enumerator->imageClassList[ndx]);
+        if (!cls)
+            continue;
+
+        // Filter by name prefix
+        if (enumerator->namePrefix) {
+            const char *name = cls->demangledName(/* needs lock */false);
+            if (strncmp(name, enumerator->namePrefix,
+                       enumerator->namePrefixLen) != 0)
+                continue;
+        }
+
+        // Filter by conformance
+        if (enumerator->conformingTo
+            && !_classOrSuperclassConformsToProtocol_unrealized(cls,
+                                                 enumerator->conformingTo))
+            continue;
+
+        // Filter by superclass
+        if (enumerator->subclassing) {
+            Class scls = remapClass(cls->getSuperclass());
+            while (scls && scls != enumerator->subclassing)
+                scls = remapClass(scls->getSuperclass());
+            if (!scls)
+                continue;
+        }
+
+        // If we get here, we've found a match, so realize and return it
+        realizeClassMaybeSwiftAndLeaveLocked(cls, runtimeLock);
+
+        return cls;
+    }
+
+    return nil;
+}
+
+/***********************************************************************
+ * _objc_endClassEnumeration
+ * Release any resources associated with an enumeration.
+ *
+ * Locking: none.
+ **********************************************************************/
+void
+_objc_endClassEnumeration(objc_class_enumerator_t * _Nonnull enumerator)
+{
+    if (enumerator->image == OBJC_DYNAMIC_CLASSES) {
+        /* If we're doing dynamic class enumeration, we'll have allocated
+           a class list. */
+        free((void *)enumerator->imageClassList);
+    }
+}
+
+/***********************************************************************
 * objc_enumerateClasses
 * Calls the block for each class of an image (the caller's, a dlopen handle's,
 * a Mach header's) or of the dynamically registered classes, filtered by name
-* prefix, protocol conformance (also through a superclass) and proper superclass. The classes are collected under
-* the lock and the block runs without it. Classes are realized before the
-* protocol and superclass filters look at them.
+* prefix, protocol conformance (also through a superclass) and proper
+* superclass. Resolving the image follows macOS; the enumeration is the
+* _objc_*ClassEnumeration() family below, which realizes only the matches.
+*
+* Locking: acquires and drops runtimeLock during enumeration.
 **********************************************************************/
 void
 objc_enumerateClasses(const void *image, const char *namePrefix,
                       Protocol *conformingTo, Class subclassing,
                       void (^block)(Class aClass, BOOL *stop))
 {
-    Class *classes = nil;
-    unsigned int count = 0;
-
+    const void *header = image;
     if (image == OBJC_DYNAMIC_CLASSES) {
         // classes that no image defines
-        unsigned int all = 0;
-        Class *list = objc_copyClassList(&all);
-        classes = (Class *)malloc((all + 1) * sizeof(Class));
-        for (unsigned int i = 0; i < all; i++) {
-            if (!class_getImageName(list[i])) classes[count++] = list[i];
-        }
-        free(list);
     } else {
-        const void *header = image;
         if (!header) {
             Dl_info info;
             if (!dladdr(__builtin_return_address(0), &info)) return;
@@ -5778,58 +5978,19 @@ objc_enumerateClasses(const void *image, const char *namePrefix,
             _objc_inform("unable to find mach header for image");
             return;
         }
-        {
-            mutex_locker_t lock(runtimeLock);
-            for (header_info *hi = FirstHeader; hi != nil; hi = hi->getNext()) {
-                if (hi->mhdr() == (const headerType *)header) {
-                    classes = copyClassesForImage_nolock(hi, &count);
-                    break;
-                }
-            }
-        }
-        if (!classes) return;
     }
 
-    // keep the classes that match the name prefix
-    size_t prefixLength = namePrefix ? strlen(namePrefix) : 0;
-    unsigned int kept = 0;
-    for (unsigned int i = 0; i < count; i++) {
-        if (!namePrefix || strncmp(class_getName(classes[i]), namePrefix, prefixLength) == 0) {
-            classes[kept++] = classes[i];
-        }
-    }
-    count = kept;
+    objc_class_enumerator_t enumerator;
+    _objc_beginClassEnumeration(header, namePrefix, conformingTo, subclassing,
+                                &enumerator);
 
-    if (conformingTo || subclassing) {
-        // the image's classes may be lazily realized; the filters need realized classes
-        mutex_locker_t lock(runtimeLock);
-        for (unsigned int i = 0; i < count; i++) {
-            if (!classes[i]->isRealized()) {
-                classes[i] = realizeClassMaybeSwiftAndLeaveLocked(classes[i], runtimeLock);
-            }
-        }
-    }
-
+    Class cls;
     BOOL stop = NO;
-    for (unsigned int i = 0; i < count && !stop; i++) {
-        Class cls = classes[i];
-        if (conformingTo) {
-            // a class conforms through its superclasses too
-            bool conforms = false;
-            for (Class c = cls; c && !conforms; c = class_getSuperclass(c)) {
-                conforms = class_conformsToProtocol(c, conformingTo);
-            }
-            if (!conforms) continue;
-        }
-        if (subclassing) {
-            // the class itself is not one of its subclasses
-            Class super_ = class_getSuperclass(cls);
-            while (super_ && super_ != subclassing) super_ = class_getSuperclass(super_);
-            if (!super_) continue;
-        }
+    while (!stop && (cls = _objc_enumerateNextClass(&enumerator))) {
         block(cls, &stop);
     }
-    free(classes);
+
+    _objc_endClassEnumeration(&enumerator);
 }
 
 

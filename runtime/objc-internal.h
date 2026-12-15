@@ -304,6 +304,67 @@ _objc_supportsLazyRealization(void)
     OBJC_AVAILABLE(15.4, 18.4, 18.4, 11.4, 9.4);
 
 /**
+ * Begin class enumeration.
+ *
+ * @param image The mach header for the library or framework you wish to search.
+ * @param namePrefix If non-NULL, a required prefix for the class name, which
+                     must remain valid for the duration of the enumeration.
+ * @param conformingTo If non-NULL, a protocol to which the enumerated classes
+ *                     must conform.
+ * @param subclassing If non-NULL, a class which the enumerated classes must
+ *                    subclass.
+ * @param enumerator The enumeration data structure to initialize.
+ */
+
+typedef struct objc_class_enumerator {
+    const void * _Nullable image;
+    const char * _Nullable namePrefix;
+#if __swift__
+    void       * _Nullable conformingTo;
+#else
+    Protocol   * _Nullable conformingTo;
+#endif
+    Class        _Nullable subclassing;
+
+    size_t      namePrefixLen;
+
+    const Class _Nonnull * _Nullable imageClassList;
+    size_t                           imageClassNdx;
+    size_t                           imageClassCount;
+} objc_class_enumerator_t;
+
+OBJC_EXPORT void
+_objc_beginClassEnumeration(const void * _Nullable image,
+                            const char * _Nullable namePrefix,
+                            Protocol * _Nullable conformingTo,
+                            Class _Nullable subclassing,
+                            objc_class_enumerator_t * _Nonnull enumerator)
+    OBJC_AVAILABLE(13.0, 16.0, 16.0, 9.0, 7.0);
+
+/**
+ * Retrieve the next matching class from the enumerator.
+ *
+ * @param enumerator The enumerator.
+ *
+ * @return Class A matching class, or NULL to signify end of enumeration.
+ */
+
+OBJC_EXPORT Class _Nullable
+_objc_enumerateNextClass(objc_class_enumerator_t * _Nonnull enumerator)
+    OBJC_AVAILABLE(13.0, 16.0, 16.0, 9.0, 7.0);
+
+
+/**
+ * End class enumeration.
+ *
+ * @param enumerator The enumerator to destroy.
+ */
+
+OBJC_EXPORT void
+_objc_endClassEnumeration(objc_class_enumerator_t * _Nonnull enumerator)
+    OBJC_AVAILABLE(13.0, 16.0, 16.0, 9.0, 7.0);
+
+/**
  * Returns the names of all the classes within a library.
  *
  * @param image The mach header for library or framework you are inquiring about.
