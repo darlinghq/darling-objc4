@@ -251,6 +251,20 @@ _objc_error(id _Nullable rcv, const char * _Nonnull fmt, va_list args)
 
 
 /**
+ * Queries the Objective-C runtime for a selector matching the provided name.
+ *
+ * @param name A pointer to a C string. Pass the name of the method you wish to
+ *  look up.
+ *
+ * @return A nullable pointer of type SEL specifying the selector matching the
+ *  named method if any.
+ */
+OBJC_EXPORT SEL _Nullable
+sel_lookUpByName(const char * _Nonnull name)
+    OBJC_AVAILABLE(11.3, 14.5, 14.5, 7.3, 5.3);
+
+
+/**
  * Returns the names of all the classes within a library.
  *
  * @param image The mach header for library or framework you are inquiring about.
@@ -911,6 +925,12 @@ objc_retainAutorelease(id _Nullable obj)
 OBJC_EXPORT id _Nullable
 objc_retain_autorelease(id _Nullable obj)
     OBJC_AVAILABLE(10.7, 5.0, 9.0, 1.0, 2.0);
+
+// Returns true if the object's retain count is 1.
+#define OBJC_ISUNIQUELYREFERENCED_DEFINED 1
+OBJC_EXPORT bool
+objc_isUniquelyReferenced(id _Nullable obj)
+    OBJC_AVAILABLE(12.3, 15.4, 15.4, 8.4, 6.4);
 
 OBJC_EXPORT id _Nullable
 objc_loadWeakRetained(id _Nullable * _Nonnull location)

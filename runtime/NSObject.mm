@@ -2210,6 +2210,15 @@ objc_claimAutoreleasedReturnValue(id obj)
     return objc_retain(obj);
 }
 
+// Returns true if the object's retain count is 1.
+__attribute__((aligned(16), flatten, noinline))
+bool
+objc_isUniquelyReferenced(id obj)
+{
+    if (_objc_isTaggedPointerOrNil(obj)) return false;
+    return obj->isUniquelyReferenced();
+}
+
 id
 objc_retainAutorelease(id obj)
 {
