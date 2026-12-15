@@ -27,6 +27,7 @@
 **********************************************************************/
 
 #include "objc-private.h"
+#include <dlfcn.h>
 #include "objc-loadmethod.h"
 #ifndef DARLING
 #include "objc-bp-assist.h"
@@ -447,9 +448,18 @@ void objc_addLoadImageFunc(objc_func_loadImage _Nonnull func) {
 }
 
 // Darling's dyld does not provide the section location metadata that Apple's
-// passes as the second argument, so callbacks receive NULL there.
+// passes as the second argument, so callbacks receive NULL there. That is valid
+// input to _dyld_lookup_section_info (Apple's dyld-1231 DyldAPIs.cpp:2991 reads
+// the image's own sections when the handle is NULL), the only thing callers such
+// as the Swift runtime (ImageInspectionMachO.cpp) do with it. They call it
+// through a weak reference, assuming it exists whenever this function does, so
+// refuse to register when the process's libdyld does not export it.
 void objc_addLoadImageFunc2(objc_func_loadImage2 _Nonnull func) {
 #if __OBJC2__
+    if (!dlsym(RTLD_DEFAULT, "_dyld_lookup_section_info")) {
+        _objc_fatal("objc_addLoadImageFunc2 requires _dyld_lookup_section_info "
+                    "from libdyld, which this process does not have");
+    }
     mutex_locker_t lock(runtimeLock);
 
     // Call it with all the existing images first.
