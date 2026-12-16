@@ -2215,7 +2215,7 @@ __attribute__((aligned(16), flatten, noinline))
 bool
 objc_isUniquelyReferenced(id obj)
 {
-    if (_objc_isTaggedPointerOrNil(obj)) return false;
+    if (!obj || obj->isTaggedPointer()) return false;
     return obj->isUniquelyReferenced();
 }
 
