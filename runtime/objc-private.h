@@ -157,6 +157,9 @@ public:
     bool isWeaklyReferenced();
     void setWeaklyReferenced_nolock();
 
+    // object may be uniquely referenced?
+    bool isUniquelyReferenced();
+
     // object may have -.cxx_destruct implementation?
     bool hasCxxDtor();
 

@@ -69,6 +69,7 @@ public:
 
 extern UnsignedInitializer *getLibobjcInitializers(const header_info *hi, size_t *count);
 
+extern classref_t const *_getObjc2ClassList(const headerType *mhdr, size_t *count);
 extern classref_t const *_getObjc2NonlazyClassList(const headerType *mhdr, size_t *count);
 extern category_t * const *_getObjc2CategoryList(const headerType *mhdr, size_t *count);
 extern category_t * const *_getObjc2CategoryList2(const headerType *mhdr, size_t *count);
