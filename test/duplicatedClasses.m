@@ -1,11 +1,12 @@
 // fixme rdar://24624435 duplicate class warning fails with the shared cache
 // OBJC_DISABLE_PREOPTIMIZATION=YES works around that problem.
 
-// TEST_ENV OBJC_DEBUG_DUPLICATE_CLASSES=YES OBJC_DISABLE_PREOPTIMIZATION=YES
+// TEST_CONFIG 
+// TEST_ENV OBJC_DEBUG_DUPLICATE_CLASSES=FATAL OBJC_DISABLE_PREOPTIMIZATION=YES
 // TEST_CRASHES
-/* 
+/*
 TEST_RUN_OUTPUT
-objc\[\d+\]: Class [^\s]+ is implemented in both .+ \(0x[0-9a-f]+\) and .+ \(0x[0-9a-f]+\)\. One of the two will be used\. Which one is undefined\.
+objc\[\d+\]: Class [^\s]+ is implemented in both .+ \(0x[0-9a-f]+\) and .+ \(0x[0-9a-f]+\)\. This may cause spurious casting failures and mysterious crashes\. One of the duplicates must be removed or renamed\.
 objc\[\d+\]: HALTED
 OR
 OK: duplicatedClasses.m
