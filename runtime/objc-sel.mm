@@ -155,6 +155,7 @@ SEL sel_registerNameNoLock(const char *name, bool copy) {
     return __sel_registerName(name, 0, copy);  // NO lock, maybe copy
 }
 
+#if defined(DARLING)
 void sel_registerNameFromSharedCacheNoLock(const char *name) {
     selLock.assertLocked();
     auto& selectors = namedSelectors.get();
@@ -166,6 +167,7 @@ void sel_registerNameFromSharedCacheNoLock(const char *name) {
     auto inserted = selectors.insert(name);
     *inserted.first = name;
 }
+#endif
 
 
 // 2001/1/24
