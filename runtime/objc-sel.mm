@@ -47,8 +47,8 @@ static void initSharedCacheRelativeMethodBase()
     cachedRelativeMethodBase = (uintptr_t)_dyld_get_objc_selector("\xF0\x9F\xA4\xAF");
 
     size_t cacheLength;
-    if (!cachedRelativeMethodBase && _dyld_get_shared_cache_range(&cacheLength)) {
-        _objc_inform("OBJC: shared cache is mapped but has no small-method "
+    if (PrintPreopt && !cachedRelativeMethodBase && _dyld_get_shared_cache_range(&cacheLength)) {
+        _objc_inform("PREOPTIMIZATION: shared cache is mapped but has no small-method "
                      "selector base; small-method selectors decode "
                      "field-relative");
     }
