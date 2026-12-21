@@ -1,4 +1,5 @@
-// Copyright (C) 2026 Lubos Dolezel
+// Detects the race only with an assert-enabled (non-NDEBUG) libobjc, where the second setFixedUp() aborts.
+// i386 (legacy runtime) has no protocol fix-up path, so the test passes there trivially.
 // Guest test: the first lookups of a protocol's methods may come from several threads at once. Each protocol is
 // queried by 8 threads released together, through protocol_copyMethodDescriptionList() and
 // protocol_getMethodDescription(); none of them may crash or abort, and every thread must see the protocol's two
