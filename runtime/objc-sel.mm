@@ -144,6 +144,18 @@ SEL sel_registerNameNoLock(const char *name, bool copy) {
     return __sel_registerName(name, 0, copy);  // NO lock, maybe copy
 }
 
+void sel_registerNameFromSharedCacheNoLock(const char *name) {
+    selLock.assertLocked();
+    auto& selectors = namedSelectors.get();
+    auto it = selectors.find(name);
+    if (it != selectors.end()) {
+        if (*it == name) return;
+        selectors.erase(it);
+    }
+    auto inserted = selectors.insert(name);
+    *inserted.first = name;
+}
+
 
 // 2001/1/24
 // the majority of uses of this function (which used to return NULL if not found)
