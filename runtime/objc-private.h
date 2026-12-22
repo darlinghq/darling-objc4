@@ -253,8 +253,6 @@ private:
     id sidetable_retain_slow(SideTable& table);
 
     uintptr_t sidetable_release(bool locked = false, bool performDealloc = true);
-    // Sends -dealloc, or -_objc_initiateDealloc for a class with custom dealloc initiation.
-    void performLastRelease();
     uintptr_t sidetable_release_slow(SideTable& table, bool performDealloc = true);
 
     bool sidetable_tryRetain();
@@ -620,14 +618,6 @@ extern IMP lookUpImpOrForward(id obj, SEL, Class cls, int behavior);
 extern IMP lookUpImpOrForwardTryCache(id obj, SEL, Class cls, int behavior = 0);
 extern IMP lookUpImpOrNilTryCache(id obj, SEL, Class cls, int behavior = 0);
 
-#ifdef DARLING
-static inline IMP
-lookUpImpOrNil(id obj, SEL sel, Class cls, int behavior = 0)
-{
-    return lookUpImpOrForward(obj, sel, cls, behavior | LOOKUP_NIL);
-}
-#endif
-
 extern IMP lookupMethodInClassAndLoadCache(Class cls, SEL sel);
 
 struct IMPAndSEL {
@@ -948,9 +938,6 @@ inline void* operator new(std::size_t size, const std::nothrow_t&) noexcept(true
 inline void* operator new[](std::size_t size, const std::nothrow_t&) noexcept(true) { return malloc(size); }
 inline void operator delete(void* p) noexcept(true) { free(p); }
 inline void operator delete[](void* p) noexcept(true) { free(p); }
-// C++14 sized deallocation must use the same private allocator as new.
-inline void operator delete(void* p, std::size_t) noexcept(true) { free(p); }
-inline void operator delete[](void* p, std::size_t) noexcept(true) { free(p); }
 inline void operator delete(void* p, const std::nothrow_t&) noexcept(true) { free(p); }
 inline void operator delete[](void* p, const std::nothrow_t&) noexcept(true) { free(p); }
 #pragma clang diagnostic pop
@@ -1111,12 +1098,11 @@ class DisguisedPtr {
 };
 
 // fixme type id is weird and not identical to objc_object*
-// (except where it is, as with GCC: then the comparisons are of the undisguised pointers, not a call of themselves)
 static inline bool operator == (DisguisedPtr<objc_object> lhs, id rhs) {
-    return (objc_object *)lhs == (objc_object *)rhs;
+    return lhs == (objc_object *)rhs;
 }
 static inline bool operator != (DisguisedPtr<objc_object> lhs, id rhs) {
-    return (objc_object *)lhs != (objc_object *)rhs;
+    return lhs != (objc_object *)rhs;
 }
 
 

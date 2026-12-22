@@ -33,10 +33,6 @@
 #   define DEBUG 0
 #endif
 
-// Must agree with DEBUG; derive it here rather than from the build system, which cannot know
-// whether NDEBUG ends up defined (e.g. distributions that build RelWithDebInfo without it).
-#define OBJC_IS_DEBUG_BUILD DEBUG
-
 // Define SUPPORT_GC_COMPAT=1 to enable compatibility where GC once was.
 // OBJC_NO_GC and OBJC_NO_GC_API in objc-api.h mean something else.
 #if   !TARGET_OS_OSX
@@ -59,11 +55,7 @@
 #endif
 
 // Define SUPPORT_PREOPT=1 to enable dyld shared cache optimizations
-#if TARGET_OS_WIN32 || defined(__ppc__) // ppc has no shared cache, and the dyld interface of it takes blocks
-#   define SUPPORT_PREOPT 0
-#else
 #   define SUPPORT_PREOPT 1
-#endif
 
 // Define SUPPORT_TAGGED_POINTERS=1 to enable tagged pointer objects
 // Be sure to edit tagged pointer SPI in objc-internal.h as well.
@@ -171,7 +163,7 @@
 
 // Define HAVE_TASK_RESTARTABLE_RANGES to enable usage of
 // task_restartable_ranges_synchronize()
-#if   TARGET_OS_SIMULATOR || defined(__i386__) || defined(__arm__) || !TARGET_OS_MAC || defined(DARLING)
+#if   TARGET_OS_SIMULATOR || defined(__i386__) || defined(__arm__) || !TARGET_OS_MAC
 #   define HAVE_TASK_RESTARTABLE_RANGES 0
 #else
 #   define HAVE_TASK_RESTARTABLE_RANGES 1
@@ -200,15 +192,7 @@
 //
 // If the runtime lock ever becomes a rwlock again,
 // the cache lock would need to be used again
-#ifndef DARLING
 #define CONFIG_USE_CACHE_LOCK 0
-#else
-#if __OBJC2__
-#define CONFIG_USE_CACHE_LOCK 0
-#else
-#define CONFIG_USE_CACHE_LOCK 1
-#endif
-#endif
 
 // Determine how the method cache stores IMPs.
 #define CACHE_IMP_ENCODING_NONE 1 // Method cache contains raw IMP.

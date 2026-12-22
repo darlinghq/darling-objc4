@@ -734,13 +734,6 @@ BOOL _objc_supportsLazyRealization(void) {
 }
 
 
-BOOL _objc_supportsLazyRealization(void) {
-    // Apple's runtime also answers NO here (objc4-950) until the Swift runtime
-    // realizes classes unconditionally in swift_getInitializedObjCClass.
-    return NO;
-}
-
-
 #if SUPPORT_GC_COMPAT
 
 #include <mach-o/fat.h>

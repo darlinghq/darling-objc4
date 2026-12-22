@@ -941,7 +941,7 @@ deallocate:
     __c11_atomic_thread_fence(__ATOMIC_ACQUIRE);
 
     if (performDealloc) {
-        performLastRelease();
+        this->performDealloc();
     }
     return true;
 #endif // ISA_HAS_INLINE_RC

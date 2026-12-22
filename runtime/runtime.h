@@ -374,32 +374,6 @@ objc_enumerateClasses(const void * _Nullable image,
     OBJC_NOT_TAIL_CALLED;
 #endif
 
-/**
- * Calls a block for each class of an image that matches the given filters.
- *
- * @param image The image to search. Can be NULL (search the caller's image),
- *              OBJC_DYNAMIC_CLASSES (search dynamically registered classes),
- *              a handle returned by dlopen(3), or the Mach header of an image
- *              loaded into the current process.
- * @param namePrefix If non-NULL, a required prefix for the class name.
- * @param conformingTo If non-NULL, a protocol to which the enumerated classes
- *                     must conform.
- * @param subclassing If non-NULL, a class which the enumerated classes must
- *                    subclass.
- * @param block A block that is called for each matching class. Can abort
- *              enumeration by setting *stop to YES.
- */
-#define OBJC_DYNAMIC_CLASSES ((const void *)-1)
-#ifdef __BLOCKS__
-OBJC_EXPORT void
-objc_enumerateClasses(const void * _Nullable image,
-                      const char * _Nullable namePrefix,
-                      Protocol * _Nullable conformingTo,
-                      Class _Nullable subclassing,
-                      void (^ _Nonnull block)(Class _Nonnull aClass, BOOL * _Nonnull stop))
-    OBJC_AVAILABLE(13.0, 16.0, 16.0, 9.0, 7.0);
-#endif
-
 /* Working with Classes */
 
 /** 

@@ -255,15 +255,6 @@
 #include "objc-sync.h"
 #include "DenseMapExtras.h"
 
-#ifdef DARLING
-#if __OBJC2__
-#define DARLING_GET_SUPER_CLASS getSuperclass()
-#else
-#define DARLING_GET_SUPER_CLASS superclass
-#endif
-#endif
-
-
 /// classInitLock synchronizes changes to `CLS_INITIALIZING` with
 /// `willInitializeClass` callbacks, to ensure each callback is called exactly
 /// once for each class when adding a new callback concurrently with
@@ -570,18 +561,9 @@ static void _finishInitializingAfter(Class cls, Class supercls)
 }
 
 // Provide helpful messages in stack traces.
-// (The Mach-O assembler of ppc does not take a + in a symbol name.)
-#if defined(__ppc__)
-#define OBJC_INITIALIZE_SYMBOL(clang_name, plain_name) asm(plain_name)
-#else
-#define OBJC_INITIALIZE_SYMBOL(clang_name, plain_name) asm(clang_name)
-#endif
-OBJC_EXTERN __attribute__((noinline, used, visibility("hidden")))
-void waitForInitializeToComplete(Class cls)
-    OBJC_INITIALIZE_SYMBOL("_WAITING_FOR_ANOTHER_THREAD_TO_FINISH_CALLING_+initialize", "_WAITING_FOR_ANOTHER_THREAD_TO_FINISH_CALLING_initialize");
 OBJC_EXTERN __attribute__((noinline, used, visibility("hidden")))
 void callInitialize(Class cls)
-    OBJC_INITIALIZE_SYMBOL("_CALLING_SOME_+initialize_METHOD", "_CALLING_SOME_initialize_METHOD");
+    asm("_CALLING_SOME_+initialize_METHOD");
 
 
 void callInitialize(Class cls)
@@ -601,15 +583,10 @@ static bool classHasTrivialInitialize(Class cls)
 {
     if (cls->isRootClass() || cls->isRootMetaclass()) return true;
 
-    Class rootCls = cls->ISA()->ISA()->DARLING_GET_SUPER_CLASS;
+    Class rootCls = cls->ISA()->ISA()->getSuperclass();
     
-    #if defined(DARLING) && defined(__i386__)
-    IMP rootImp = lookUpImpOrNil(rootCls, @selector(initialize), rootCls->ISA());
-    IMP imp = lookUpImpOrNil(cls, @selector(initialize), cls->ISA());
-    #else
     IMP rootImp = lookUpImpOrNilTryCache(rootCls, @selector(initialize), rootCls->ISA());
     IMP imp = lookUpImpOrNilTryCache(cls, @selector(initialize), cls->ISA());
-    #endif
     return (imp == nil  ||  imp == (IMP)&objc_noop_imp  ||  imp == rootImp);
 }
 
@@ -707,7 +684,7 @@ void initializeNonMetaClass(Class cls)
 
     // Make sure super is done initializing BEFORE beginning to initialize cls.
     // See note about deadlock above.
-    Class supercls = cls->DARLING_GET_SUPER_CLASS;
+    Class supercls = cls->getSuperclass();
     if (supercls  &&  !supercls->isInitialized()) {
         initializeNonMetaClass(supercls);
     }

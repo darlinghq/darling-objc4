@@ -81,7 +81,7 @@
 
 #include "objc-private.h"
 
-#if OBJC_USE_ROSETTA && !defined(DARLING)
+#if OBJC_USE_ROSETTA
 #include <Rosetta/Traps.h>
 #include <Rosetta/Rosetta.h>
 #endif
@@ -1021,13 +1021,7 @@ void cache_t::destroy()
 #endif
     if (canBeFreed()) {
         if (PrintCaches) recordDeadCache(capacity());
-#if defined(DARLING)
-        /* Same rule as collect_free(): a cache array must never be unmapped on this platform, because
-         * _collecting_in_critical() cannot see this runtime's threads and would report "nobody is reading"
-         * while another thread sits inside objc_msgSend on this class's cache. Leak the array instead. */
-#else
         free(buckets());
-#endif
     }
 }
 
@@ -1192,7 +1186,7 @@ static int _collecting_in_critical(void)
             continue;
 
         // Find out where thread is executing
-#if OBJC_USE_ROSETTA && !defined(DARLING)
+#if OBJC_USE_ROSETTA
         if (&rosetta_is_current_process_translated && rosetta_is_current_process_translated()) {
             ret = objc_thread_get_rip(threads[count], (uint64_t*)&pc);
             if (ret != KERN_SUCCESS) {
@@ -1305,32 +1299,10 @@ void cache_t::collect_free(bucket_t *data, mask_t capacity)
 
     if (PrintCaches) recordDeadCache(capacity);
 
-#if defined(DARLING)
-    /* DO NOT FREE OLD CACHE BUCKETS ON THIS PLATFORM.
-     *
-     * Cache growth replaces objc_msgSend's bucket array and then frees the old one. That is only safe if the
-     * collector can tell whether another thread is still inside the lookup, and here it cannot:
-     * HAVE_TASK_RESTARTABLE_RANGES is 0 by construction (objc-config.h forces it for DARLING), so
-     * _collecting_in_critical() falls back to task_threads + thread_get_state on emulated Mach, which cannot
-     * observe this runtime's threads and answers "nobody is reading". The old array is then unmapped while a
-     * concurrent objc_msgSend compares a selector against a bucket inside it.
-     *
-     * MEASURED 2026-10-22: the intermittent xcodebuild crash is exactly that read -- the faulting instruction
-     * is `cmpq (%r11), %rsi` at objc_msgSend+0x29, with r11 = class->cache + ((sel & mask) << 4), and r11 lies
-     * outside every mapping in the core. Nothing in the process frees objects, CFURLs or large blocks in those
-     * runs, which is why every lifetime theory failed.
-     *
-     * Leaking the old bucket array is the price; a class grows its cache a handful of times and the arrays are
-     * small, while the alternative unmaps memory a reader is holding. */
-    (void)data;
-    (void)capacity;
-    return;
-#else
     _garbage_make_room ();
     garbage_byte_size += cache_t::bytesForCapacity(capacity);
     garbage_refs[garbage_count++] = data;
     cache_t::collectNolock(false);
-#endif
 }
 
 

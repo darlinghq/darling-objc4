@@ -37,10 +37,6 @@
 #include "objc-ptrauth.h"
 #include "objc-vm.h"
 
-#ifdef DARLING
-#include <utility>
-#endif
-
 #ifdef __LP64__
 #   define WORD_SHIFT 3UL
 #   define WORD_MASK 7UL
@@ -524,7 +520,6 @@ int _objc_asprintf(char **strp, const char *fmt, ...);
 
 #ifndef __BUILDING_OBJCDT__
 // fork() safety requires careful tracking of all locks.
-// (Only clang checks it: with GCC the C++ library headers use these types.)
 // Our custom lock types check this in debug builds.
 // Disallow direct use of all other lock types.
 typedef __darwin_pthread_mutex_t pthread_mutex_t UNAVAILABLE_ATTRIBUTE;

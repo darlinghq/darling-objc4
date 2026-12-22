@@ -39,7 +39,6 @@
 #include <objc/message.h>
 
 #include <mach/shared_region.h>
-#include <dlfcn.h>
 
 extern "C" {
 #include <os/bsd.h>
@@ -3107,11 +3106,6 @@ static Class realizeClassWithoutSwift(Class cls, Class previously)
         rw->flags |= RW_FORBIDS_ASSOCIATED_OBJECTS;
     }
 
-    // Subclasses initiate their deallocation as their superclass does.
-    if (supercls && supercls->hasCustomDeallocInitiation()) {
-        rw->flags |= RW_HAS_CUSTOM_DEALLOC_INITIATION;
-    }
-
     // Connect this class to its superclass's subclass lists
     if (supercls) {
         addSubclass(supercls, cls);
@@ -5115,11 +5109,7 @@ fixupProtocolIfNeeded_nolock(protocol_t *proto, uint32_t objcImageIndex,
     ASSERT(proto);
 
     if (!proto->isFixedUp()) {
-        mutex_locker_t lock(runtimeLock);
-        // Another thread may have fixed the protocol up while this one
-        // waited for the lock; fixing it up twice trips setFixedUp().
-        if (!proto->isFixedUp())
-            fixupProtocol(proto, objcImageIndex, tproEnabled, makeImageMutable);
+        fixupProtocol(proto, objcImageIndex, tproEnabled, makeImageMutable);
     }
 }
 
@@ -6850,284 +6840,6 @@ objc_copyClassNamesForImageHeader(const struct mach_header *mh, unsigned int *ou
     return copyClassNamesForImage_nolock(hi, outCount);
 }
 
-// Whether the pointer is the Mach header of an image the process has loaded.
-static bool isLoadedImageHeader(const void *header)
-{
-    uint32_t count = _dyld_image_count();
-    for (uint32_t i = 0; i < count; i++) {
-        if ((const void *)_dyld_get_image_header(i) == header) return true;
-    }
-    return false;
-}
-
-/***********************************************************************
- * _objc_beginClassEnumeration
- * Initialize an objc_class_enumerator_t
- *
- * Locking: acquires runtimeLock.
- **********************************************************************/
-void
-_objc_beginClassEnumeration(const void * _Nullable image,
-                            const char * _Nullable namePrefix,
-                            Protocol * _Nullable conformingTo,
-                            Class _Nullable subclassing,
-                            objc_class_enumerator_t * _Nonnull enumerator)
-{
-    memset(enumerator, 0, sizeof(*enumerator));
-
-    enumerator->image = image;
-    enumerator->namePrefix = namePrefix;
-    enumerator->conformingTo = conformingTo;
-    enumerator->subclassing = subclassing;
-
-    if (namePrefix)
-        enumerator->namePrefixLen = strlen(namePrefix);
-
-    if (image == OBJC_DYNAMIC_CLASSES) {
-        // For the dynamic class case, grab a list of dynamically created
-        // classes when enumeration starts.
-        mutex_locker_t lock(runtimeLock);
-
-        // Walk the table in place (runtimeLock is held): no copy of the set
-        // and no calloc-then-shrink realloc. The list is the only allocation
-        // and _objc_endClassEnumeration frees it.
-        auto &set = objc::allocatedClasses.get();
-        auto isDynamic = [](Class cls) {
-            return (cls->data()->flags & (RW_CONSTRUCTED|RW_META))
-                == RW_CONSTRUCTED;
-        };
-
-        size_t dynamicCount = 0;
-        for (Class cls : set) {
-            if (isDynamic(cls)) dynamicCount++;
-        }
-
-        Class *dynamicList = (Class *)calloc(sizeof(Class), dynamicCount ?: 1);
-        size_t filled = 0;
-        for (Class cls : set) {
-            if (isDynamic(cls)) dynamicList[filled++] = cls;
-        }
-        ASSERT(filled == dynamicCount);
-
-        enumerator->imageClassList = dynamicList;
-        enumerator->imageClassNdx = 0;
-        enumerator->imageClassCount = dynamicCount;
-    }
-}
-
-/***********************************************************************
- * _classConformsToProtocol_unrealized
- * Test if a potentially unrealized class conforms to a protocol,
- * without realizing it.
- *
- * Locking: caller must lock runtimeLock.
- **********************************************************************/
-bool
-_classConformsToProtocol_unrealized(Class _Nonnull cls,
-                                    Protocol * _Nonnull protocol)
-{
-    runtimeLock.assertLocked();
-
-    protocol_t *proto = newprotocol(protocol);
-    protocol_array_t protocols;
-
-    if (cls->isRealized()) {
-        protocols = cls->data()->protocols();
-    } else {
-        auto ro = cls->bits.safe_ro();
-        protocols = protocol_array_t{ro->baseProtocols};
-    }
-
-    for (const auto& protoRef : protocols) {
-        protocol_t *p = remapProtocol(protoRef);
-        if (p == proto || protocol_conformsToProtocol_nolock(p, proto)) {
-            return true;
-        }
-    }
-
-    if (!cls->isRealized()) {
-        // If the class is unrealized, search for categories that might
-        // conform to the protocol as well
-        bool isMeta = cls->isMetaClassMaybeUnrealized();
-        auto &map = objc::unattachedCategories.get();
-        auto it = map.find(cls);
-
-        if (it != map.end()) {
-            objc::category_list &list = it->second;
-            const locstamped_category_t *cats = list.array();
-            uint32_t catCount = list.count();
-
-            for (uint32_t n = 0; n < catCount; ++n) {
-                protocol_list_t *protoList
-                    = cats[n].cat->protocolsForMeta(isMeta);
-                if (!protoList)
-                    continue;
-
-                for (const auto& protoRef : *protoList) {
-                    protocol_t *p = remapProtocol(protoRef);
-                    if (p == proto
-                        || protocol_conformsToProtocol_nolock(p, proto)) {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-
-    return false;
-}
-
-/***********************************************************************
- * _classOrSuperclassConformsToProtocol_unrealized
- * Test if a potentially unrealized class *or its superclasses*
- * conform to the specified protocol, without realizing anything.
- *
- * Locking: caller must hold runtimeLock.
- **********************************************************************/
-bool
-_classOrSuperclassConformsToProtocol_unrealized(Class _Nonnull cls,
-                                                Protocol * _Nonnull proto)
-{
-    for (Class tcls = cls; tcls; tcls = remapClass(tcls->getSuperclass())) {
-        if (_classConformsToProtocol_unrealized(tcls, proto))
-            return true;
-    }
-
-    return false;
-}
-
-/***********************************************************************
- * _objc_enumerateNextClass
- * Return the next class in an enumeration.
- *
- * Locking: acquires runtimeLock.
- **********************************************************************/
-Class _Nullable
-_objc_enumerateNextClass(objc_class_enumerator_t * _Nonnull enumerator)
-{
-    mutex_locker_t lock(runtimeLock);
-
-    if (!enumerator->imageClassList) {
-        ASSERT(enumerator->image != OBJC_DYNAMIC_CLASSES);
-
-        enumerator->imageClassList
-            = (Class *)_getObjc2ClassList((const headerType *)enumerator->image,
-                                          &enumerator->imageClassCount);
-        if (!enumerator->imageClassList)
-            return nil;
-
-        enumerator->imageClassNdx = 0;
-    }
-
-    while (enumerator->imageClassNdx < enumerator->imageClassCount) {
-        size_t ndx = enumerator->imageClassNdx++;
-        Class cls = remapClass(enumerator->imageClassList[ndx]);
-        if (!cls)
-            continue;
-
-        // Filter by name prefix
-        if (enumerator->namePrefix) {
-            const char *name = cls->demangledName(/* needs lock */false);
-            if (strncmp(name, enumerator->namePrefix,
-                       enumerator->namePrefixLen) != 0)
-                continue;
-        }
-
-        // Filter by conformance
-        if (enumerator->conformingTo
-            && !_classOrSuperclassConformsToProtocol_unrealized(cls,
-                                                 enumerator->conformingTo))
-            continue;
-
-        // Filter by superclass
-        if (enumerator->subclassing) {
-            Class scls = remapClass(cls->getSuperclass());
-            while (scls && scls != enumerator->subclassing)
-                scls = remapClass(scls->getSuperclass());
-            if (!scls)
-                continue;
-        }
-
-        // If we get here, we've found a match, so realize and return it
-        realizeClassMaybeSwiftAndLeaveLocked(cls, runtimeLock);
-
-        return cls;
-    }
-
-    return nil;
-}
-
-/***********************************************************************
- * _objc_endClassEnumeration
- * Release any resources associated with an enumeration.
- *
- * Locking: none.
- **********************************************************************/
-void
-_objc_endClassEnumeration(objc_class_enumerator_t * _Nonnull enumerator)
-{
-    if (enumerator->image == OBJC_DYNAMIC_CLASSES) {
-        /* If we're doing dynamic class enumeration, we'll have allocated
-           a class list. */
-        free((void *)enumerator->imageClassList);
-    }
-}
-
-/***********************************************************************
-* objc_enumerateClasses
-* Calls the block for each class of an image (the caller's, a dlopen handle's,
-* a Mach header's) or of the dynamically registered classes, filtered by name
-* prefix, protocol conformance (also through a superclass) and proper
-* superclass. Resolving the image follows macOS; the enumeration is the
-* _objc_*ClassEnumeration() family below, which realizes only the matches.
-*
-* Locking: acquires and drops runtimeLock during enumeration.
-**********************************************************************/
-void
-objc_enumerateClasses(const void *image, const char *namePrefix,
-                      Protocol *conformingTo, Class subclassing,
-                      void (^block)(Class aClass, BOOL *stop))
-{
-    const void *header = image;
-    if (image == OBJC_DYNAMIC_CLASSES) {
-        // classes that no image defines
-    } else {
-        if (!header) {
-            Dl_info info;
-            if (!dladdr(__builtin_return_address(0), &info)) return;
-            header = info.dli_fbase;
-        }
-        // First as a Mach header; if no loaded image has it, as a dlopen handle.
-        // dyld is asked without runtimeLock held.
-        bool known = isLoadedImageHeader(header);
-        if (!known && image) {
-            const void *handleHeader = _dyld_get_dlopen_image_header((void *)image);
-            if (handleHeader) {
-                header = handleHeader;
-                known = true;
-            }
-        }
-        if (!known) {
-            // Neither a Mach header nor the handle of a loaded image (dlopen(NULL), the main program's handle, is not one).
-            _objc_inform("unable to find mach header for image");
-            return;
-        }
-    }
-
-    objc_class_enumerator_t enumerator;
-    _objc_beginClassEnumeration(header, namePrefix, conformingTo, subclassing,
-                                &enumerator);
-
-    Class cls;
-    BOOL stop = NO;
-    while (!stop && (cls = _objc_enumerateNextClass(&enumerator))) {
-        block(cls, &stop);
-    }
-
-    _objc_endClassEnumeration(&enumerator);
-}
-
-
 
 /***********************************************************************
 * saveTemporaryString
@@ -7312,29 +7024,6 @@ class_getVersion(Class cls)
         }
     }
     return class_isMetaClass(cls) ? 7 : 0;
-}
-
-
-/***********************************************************************
-* _class_setCustomDeallocInitiation
-* From now on, the last release of an instance of the class or of any
-* subclass sends it -_objc_initiateDealloc instead of -dealloc. The method
-* deallocates the object when it chooses to, for instance on the main thread
-* with _objc_deallocOnMainThreadHelper(). Instances made before the call are
-* included (observed on macOS 26.7.3; test: tests/custom-dealloc-initiation.m).
-* Locking: acquires runtimeLock
-**********************************************************************/
-void
-_class_setCustomDeallocInitiation(Class cls)
-{
-    if (!cls) return;
-    mutex_locker_t lock(runtimeLock);
-    ASSERT(cls->isRealized());
-    foreach_realized_class_and_subclass(cls, [](Class c){
-        if (c->hasCustomDeallocInitiation()) return false;
-        c->setHasCustomDeallocInitiation();
-        return true;
-    });
 }
 
 
@@ -9205,7 +8894,7 @@ static void objc_initializeClassPair_internal(Class superclass, const char *name
     meta_rw_w->set_ro(meta_ro_w);
 
     if (superclass) {
-        uint32_t flagsToCopy = RW_FORBIDS_ASSOCIATED_OBJECTS | RW_HAS_CUSTOM_DEALLOC_INITIATION;
+        uint32_t flagsToCopy = RW_FORBIDS_ASSOCIATED_OBJECTS;
         cls_rw_w->flags |= superclass->data()->flags & flagsToCopy;
         cls_ro_w->instanceStart = superclass->unalignedInstanceSize();
         meta_ro_w->instanceStart = superclass->ISA()->unalignedInstanceSize();
@@ -9712,23 +9401,6 @@ _class_createInstance_realized(Class cls, size_t extraBytes,
 
     construct_flags |= OBJECT_CONSTRUCT_FREE_ONFAILURE;
     return object_cxxConstructFromClass(obj, cls, construct_flags);
-}
-
-// QUIRK: class_createInstance() accepts a class that nothing has realized yet
-// (for example one reached through its compiler-emitted class symbol) and
-// realizes it, also when several threads make the first allocation at once.
-// Not documented. Evidence: black-box observation on macOS 27.0.1, arm64 and
-// x86_64 (tier 2). Test: raw-allocation.m (raw and concurrent modes).
-static Class realizeClassForAllocation(Class cls)
-{
-    if (slowpath(!cls->isRealized())) {
-        runtimeLock.lock();
-        if (!cls->isRealized()) {
-            cls = realizeClassMaybeSwiftAndLeaveLocked(cls, runtimeLock);
-        }
-        runtimeLock.unlock();
-    }
-    return cls;
 }
 
 id

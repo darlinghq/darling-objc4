@@ -151,20 +151,6 @@ SEL sel_lookUpByName(const char *name) {
     return (SEL)*it;
 }
 
-SEL sel_lookUpByName(const char *name) {
-    if (!name) return (SEL)0;
-
-    SEL result = search_builtins(name);
-    if (result) return result;
-
-    mutex_locker_t lock(selLock);
-    auto it = namedSelectors.get().find(name);
-    if (it == namedSelectors.get().end()) {
-        return (SEL)0;
-    }
-    return (SEL)*it;
-}
-
 BOOL sel_isEqual(SEL lhs, SEL rhs)
 {
     return bool(lhs == rhs);

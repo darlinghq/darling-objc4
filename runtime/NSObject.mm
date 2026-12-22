@@ -43,14 +43,6 @@
 
 #include <os/feature_private.h>
 
-#ifdef DARLING
-#if __OBJC2__
-#define DARLING_GET_SUPER_CLASS getSuperclass()
-#else
-#define DARLING_GET_SUPER_CLASS superclass
-#endif
-#endif
-
 @interface NSInvocation
 - (SEL)selector;
 @end
@@ -628,16 +620,7 @@ objc_loadWeakRetained(id *location)
         // callout with the lock held.
         if (cls->isInitialized() || _thisThreadIsInitializingClass(cls)) {
             BOOL (*tryRetain)(id, SEL) = (BOOL(*)(id, SEL))
-            #if defined(DARLING) && defined(__i386__)
-                // The legacy runtime has no TryCache variant; the weak table
-                // lock is held, which class_getMethodImplementation forbids.
-                lookUpImpOrForward(obj, @selector(retainWeakReference), cls, 0);
-                if ((IMP)tryRetain == _objc_msgForward_impcache) {
-                    tryRetain = (BOOL(*)(id, SEL))_objc_msgForward;
-                }
-            #else
                 lookUpImpOrForwardTryCache(obj, @selector(retainWeakReference), cls);
-            #endif
             if ((IMP)tryRetain == _objc_msgForward) {
                 result = nil;
             }
@@ -1905,18 +1888,6 @@ objc_object::sidetable_setWeaklyReferenced_nolock()
 }
 
 
-void
-objc_object::performLastRelease()
-{
-#if __OBJC2__
-    if (slowpath(ISA()->hasCustomDeallocInitiation())) {
-        ((void(*)(objc_object *, SEL))objc_msgSend)(this, @selector(_objc_initiateDealloc));
-        return;
-    }
-#endif
-    ((void(*)(objc_object *, SEL))objc_msgSend)(this, @selector(dealloc));
-}
-
 // rdar://20206767
 // return uintptr_t instead of bool so that the various raw-isa 
 // -release paths all return zero in eax
@@ -1944,7 +1915,7 @@ objc_object::sidetable_release(bool locked, bool performDealloc)
     }
     table.unlock();
     if (do_dealloc  &&  performDealloc) {
-        performLastRelease();
+        this->performDealloc();
     }
     return do_dealloc;
 }
@@ -2216,7 +2187,7 @@ objc_opt_isKindOfClass(id obj, Class otherClass)
     if (slowpath(!obj)) return NO;
     Class cls = obj->getIsa();
     if (fastpath(!cls->hasCustomCore())) {
-        for (Class tcls = cls; tcls; tcls = tcls->DARLING_GET_SUPER_CLASS) {
+        for (Class tcls = cls; tcls; tcls = tcls->getSuperclass()) {
             if (tcls == otherClass) return YES;
         }
         return NO;
@@ -2390,25 +2361,6 @@ objc_unsafeClaimAutoreleasedReturnValue(id obj)
     return obj;
 }
 
-// Accept a value returned through a +0 autoreleasing convention for use at +1,
-// as newer compilers emit it in place of objc_retainAutoreleasedReturnValue.
-id
-objc_claimAutoreleasedReturnValue(id obj)
-{
-    if (acceptOptimizedReturn() == ReturnAtPlus1) return obj;
-
-    return objc_retain(obj);
-}
-
-// Returns true if the object's retain count is 1.
-__attribute__((aligned(16), flatten, noinline))
-bool
-objc_isUniquelyReferenced(id obj)
-{
-    if (!obj || obj->isTaggedPointer()) return false;
-    return obj->isUniquelyReferenced();
-}
-
 id
 objc_retainAutorelease(id obj)
 {
@@ -2447,16 +2399,6 @@ void arr_init(void)
         startWeakTableScan();
 }
 
-#ifdef DARLING
-// see libdispatch
-#if __has_attribute(objc_nonlazy_class)
-#define NONLAZY_CLASS      __attribute__((objc_nonlazy_class))
-#define NONLAZY_CLASS_LOAD
-#else
-#define NONLAZY_CLASS
-#define NONLAZY_CLASS_LOAD + (void)load {}
-#endif
-#endif
 
 #if SUPPORT_TAGGED_POINTERS
 
@@ -2466,15 +2408,8 @@ void arr_init(void)
 @interface __NSUnrecognizedTaggedPointer : NSObject
 @end
 
-#ifdef DARLING
-NONLAZY_CLASS
-#else
 __attribute__((objc_nonlazy_class))
-#endif
 @implementation __NSUnrecognizedTaggedPointer
-#ifdef DARLING
-NONLAZY_CLASS_LOAD
-#endif
 -(id) retain { return self; }
 -(oneway void) release { }
 -(id) autorelease { return self; }
@@ -2482,27 +2417,8 @@ NONLAZY_CLASS_LOAD
 
 #endif
 
-#ifdef DARLING
-NONLAZY_CLASS
-#else
 __attribute__((objc_nonlazy_class))
-#endif
 @implementation NSObject
-#ifdef DARLING
-NONLAZY_CLASS_LOAD
-#endif
-
-// objc/NSObject.h declares +load on the root class, so every class answers it
-// and "[super load]" is valid inside any +load, including one in a category
-// that swizzles methods. The method is empty. NONLAZY_CLASS_LOAD above stands
-// in for the nonlazy attribute on old compilers (and then defines this very
-// method); with the attribute it defines nothing, so the method is added here.
-#ifdef DARLING
-#if __has_attribute(objc_nonlazy_class)
-+ (void)load {
-}
-#endif
-#endif
 
 + (void)initialize {
 }
@@ -2524,15 +2440,15 @@ NONLAZY_CLASS_LOAD
 }
 
 + (Class)superclass {
-    return ((Class)self)->DARLING_GET_SUPER_CLASS; // the cast: in a class method GCC types self as id
+    return self->getSuperclass();
 }
 
 - (Class)superclass {
-    return [self class]->DARLING_GET_SUPER_CLASS;
+    return [self class]->getSuperclass();
 }
 
 + (BOOL)isMemberOfClass:(Class)cls {
-    return ((Class)self)->ISA() == cls;
+    return self->ISA() == cls;
 }
 
 - (BOOL)isMemberOfClass:(Class)cls {
@@ -2540,28 +2456,28 @@ NONLAZY_CLASS_LOAD
 }
 
 + (BOOL)isKindOfClass:(Class)cls {
-    for (Class tcls = ((Class)self)->ISA(); tcls; tcls = tcls->DARLING_GET_SUPER_CLASS) {
+    for (Class tcls = self->ISA(); tcls; tcls = tcls->getSuperclass()) {
         if (tcls == cls) return YES;
     }
     return NO;
 }
 
 - (BOOL)isKindOfClass:(Class)cls {
-    for (Class tcls = [self class]; tcls; tcls = tcls->DARLING_GET_SUPER_CLASS) {
+    for (Class tcls = [self class]; tcls; tcls = tcls->getSuperclass()) {
         if (tcls == cls) return YES;
     }
     return NO;
 }
 
 + (BOOL)isSubclassOfClass:(Class)cls {
-    for (Class tcls = self; tcls; tcls = tcls->DARLING_GET_SUPER_CLASS) {
+    for (Class tcls = self; tcls; tcls = tcls->getSuperclass()) {
         if (tcls == cls) return YES;
     }
     return NO;
 }
 
 + (BOOL)isAncestorOfObject:(NSObject *)obj {
-    for (Class tcls = [obj class]; tcls; tcls = tcls->DARLING_GET_SUPER_CLASS) {
+    for (Class tcls = [obj class]; tcls; tcls = tcls->getSuperclass()) {
         if (tcls == self) return YES;
     }
     return NO;
@@ -2572,7 +2488,7 @@ NONLAZY_CLASS_LOAD
 }
 
 + (BOOL)respondsToSelector:(SEL)sel {
-    return class_respondsToSelector_inst(self, sel, ((Class)self)->ISA());
+    return class_respondsToSelector_inst(self, sel, self->ISA());
 }
 
 - (BOOL)respondsToSelector:(SEL)sel {
@@ -2581,7 +2497,7 @@ NONLAZY_CLASS_LOAD
 
 + (BOOL)conformsToProtocol:(Protocol *)protocol {
     if (!protocol) return NO;
-    for (Class tcls = self; tcls; tcls = tcls->DARLING_GET_SUPER_CLASS) {
+    for (Class tcls = self; tcls; tcls = tcls->getSuperclass()) {
         if (class_conformsToProtocol(tcls, protocol)) return YES;
     }
     return NO;
@@ -2589,7 +2505,7 @@ NONLAZY_CLASS_LOAD
 
 - (BOOL)conformsToProtocol:(Protocol *)protocol {
     if (!protocol) return NO;
-    for (Class tcls = [self class]; tcls; tcls = tcls->DARLING_GET_SUPER_CLASS) {
+    for (Class tcls = [self class]; tcls; tcls = tcls->getSuperclass()) {
         if (class_conformsToProtocol(tcls, protocol)) return YES;
     }
     return NO;

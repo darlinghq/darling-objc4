@@ -86,9 +86,8 @@
 #define RW_CONSTRUCTING       (1<<26)
 // class allocated and registered
 #define RW_CONSTRUCTED        (1<<25)
-// class or superclass called _class_setCustomDeallocInitiation(): its instances get
-// -_objc_initiateDealloc rather than -dealloc when released for the last time
-#define RW_HAS_CUSTOM_DEALLOC_INITIATION (1<<24)
+// available for use; was RW_FINALIZE_ON_MAIN_THREAD
+// #define RW_24 (1<<24)
 // class +load has been called
 #define RW_LOADED             (1<<23)
 #if !SUPPORT_NONPOINTER_ISA
@@ -1112,12 +1111,6 @@ public:
             case Kind::bigSigned:
                 return (void *)bigSigned().imp;
         }
-#if defined(DARLING) && __arm64__ && !__has_feature(ptrauth_calls)
-        // arm64e binaries sign the IMPs in non-relative method lists (see objc-ptrauth.h).
-        return (IMP)_objc_darling_strip_signature((uintptr_t)big().imp);
-#else
-        return big().imp;
-#endif
     }
 
     SEL getSmallNameAsSEL() const {
@@ -1628,13 +1621,7 @@ struct class_ro_t {
 
     _objc_swiftMetadataInitializer swiftMetadataInitializer() const {
         if (flags & RO_HAS_SWIFT_INITIALIZER) {
-#if defined(DARLING) && __arm64__ && !__has_feature(ptrauth_calls)
-            // Signed like method list IMPs in arm64e binaries (see objc-ptrauth.h).
-            return (_objc_swiftMetadataInitializer)_objc_darling_strip_signature(
-                (uintptr_t)_swiftMetadataInitializer_NEVER_USE[0]);
-#else
             return _swiftMetadataInitializer_NEVER_USE[0];
-#endif
         } else {
             return nil;
         }
@@ -2676,9 +2663,6 @@ struct objc_class : objc_object {
 #   else
         return (Class)ptrauth_strip((void *)superclass, ISA_SIGNING_KEY);
 #   endif
-#elif defined(DARLING) && __arm64__
-        // arm64e binaries store a signed superclass pointer (see objc-ptrauth.h).
-        return (Class)_objc_darling_strip_signature((uintptr_t)superclass);
 #else
         return superclass;
 #endif
@@ -2987,14 +2971,6 @@ struct objc_class : objc_object {
 
     bool forbidsAssociatedObjects() const {
         return (data()->flags & RW_FORBIDS_ASSOCIATED_OBJECTS);
-    }
-
-    bool hasCustomDeallocInitiation() {
-        return (data()->flags & RW_HAS_CUSTOM_DEALLOC_INITIATION);
-    }
-
-    void setHasCustomDeallocInitiation() {
-        data()->setFlags(RW_HAS_CUSTOM_DEALLOC_INITIATION);
     }
 
 #if SUPPORT_NONPOINTER_ISA
