@@ -4,7 +4,9 @@
 // constructors, what an image links to before the image itself. The order printed may otherwise differ.
 //
 // Build and run in a guest:
-//   clang -fno-objc-arc load-order.m -lobjc -o load-order
+//   clang -fno-objc-arc -dynamiclib load-order-dependency.m -lobjc -Wl,-U,_loadOrderNote \
+//     -install_name @executable_path/load-order-dependency.dylib -o load-order-dependency.dylib
+//   clang -fno-objc-arc load-order.m load-order-dependency.dylib -lobjc -o load-order
 //   clang -fno-objc-arc -dynamiclib load-order-plugin.m -lobjc -Wl,-U,_loadOrderNote -o load-order-plugin.dylib
 //   ./load-order ./load-order-plugin.dylib
 #import <objc/NSObject.h>
@@ -90,6 +92,8 @@ int main(int argc, char **argv)
 		return 2;
 	}
 
+	CHECK(at("dependency +load") < at("dependency constructor"));
+	CHECK(at("dependency constructor") < at("main +load LoadBase"));
 	CHECK(at("main +load LoadBase") < at("main +load LoadSub"));
 	CHECK(at("main +load LoadBase") < at("main +load LoadBase(Extra)"));
 	CHECK(at("main +load LoadSub") < at("main constructor"));
