@@ -112,6 +112,10 @@ if (objc_archs_64)
 	target_compile_options(objc_64_obj PRIVATE
 		$<$<COMPILE_LANGUAGE:CXX,OBJCXX>:-std=gnu++20>
 		-fno-objc-convert-messages-to-runtime-calls)
+	# the superproject's option, from darling-dyld: dyld4 (dyld-1378) instead of dyld 852.2
+	if (DARLING_DYLD4)
+		target_compile_definitions(objc_64_obj PRIVATE DARLING_DYLD4)
+	endif ()
 	list(APPEND objc_OBJECTS $<TARGET_OBJECTS:objc_64_obj>)
 endif ()
 

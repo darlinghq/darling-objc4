@@ -928,9 +928,10 @@ void _objc_init(void)
 
     _imp_implementationWithBlock_init();
 
-#if defined(DARLING) && !__has_feature(ptrauth_calls)
-    // darling-dyld authenticates version 4's pointers and signs version 3's block, and nothing is signed
-    // here. Version 2 does neither; all it lacks is the block, and Darling's does nothing.
+#if defined(DARLING) && !defined(DARLING_DYLD4) && !__has_feature(ptrauth_calls)
+    // darling-dyld 852.2 authenticates version 4's pointers and signs version 3's block, and nothing is signed
+    // here. Version 2 does neither; all it lacks is the block, and 852.2's does nothing. dyld4 takes only
+    // version 4, whose pointers it signs only where ptrauth_calls does.
     _dyld_objc_callbacks_v2 callbacks = {
         2, // version
         [](unsigned count, const struct _dyld_objc_notify_mapped_info infos[]) {
