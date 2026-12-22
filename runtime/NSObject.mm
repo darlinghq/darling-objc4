@@ -113,7 +113,16 @@ static void _initializeSwiftRefcountingThenCallRelease(id objc);
 PtrauthGlobalAtomicFunction<id(*)(id)> swiftRetain{&_initializeSwiftRefcountingThenCallRetain};
 PtrauthGlobalAtomicFunction<void(*)(id)> swiftRelease{&_initializeSwiftRefcountingThenCallRelease};
 
-#ifndef DARLING
+#ifdef DARLING
+// Where dlsym() cannot see libswiftCore's functions, go through the objects' own methods.
+static id _msgSendRetain(id obj) {
+    return ((id(*)(id, SEL))objc_msgSend)(obj, @selector(retain));
+}
+
+static void _msgSendRelease(id obj) {
+    ((void(*)(id, SEL))objc_msgSend)(obj, @selector(release));
+}
+#else
 extern "C" id swift_retain(id);
 extern "C" void swift_release(id);
 #endif
@@ -124,6 +133,8 @@ static void _initializeSwiftRefcounting() {
     // ld64 here cannot delay-load libswiftCore. Only Swift objects get here, so it is loaded.
     auto swift_retain = (id(*)(id))dlsym(RTLD_DEFAULT, "swift_retain");
     auto swift_release = (void(*)(id))dlsym(RTLD_DEFAULT, "swift_release");
+    if (!swift_retain) swift_retain = _msgSendRetain;
+    if (!swift_release) swift_release = _msgSendRelease;
 #endif
     swiftRetain.store(swift_retain, memory_order_relaxed);
     ASSERT(swiftRetain.load(memory_order_relaxed));
