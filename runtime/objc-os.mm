@@ -716,7 +716,8 @@ __attribute__((noinline))
 static void static_init()
 {
 #ifdef DARLING
-    // CMakeLists.txt renames __mod_init_func so that dyld does not run these a second time.
+    // CMakeLists.txt renames __mod_init_func to this. dyld goes by the section type, not the name, so it runs these
+    // again after _objc_init(). Builds with optimization have none.
     unsigned long size = 0;
     auto inits = (void (**)(void))getsectiondata(libobjc_header, "__DATA", "__objc_init_func", &size);
     for (size_t i = 0; i < size / sizeof(inits[0]); i++) {

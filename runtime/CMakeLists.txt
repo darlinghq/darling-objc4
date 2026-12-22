@@ -152,8 +152,8 @@ target_link_options(objc PRIVATE
 	"-Wl,-interposable_list,${CMAKE_CURRENT_SOURCE_DIR}/../interposable.txt"
 
 	# not listed anywhere in Apple's project, and there's no `__mod_init_func` or `__objc_init_func` sections in the `libobjc` bundled with macOS,
-	# but it's necessary for libobjc to initialize it's own C++ globals before the runtime is initialized
-	# (i'm guessing they renamed the section so that the functions in it wouldn't get called twice: once by libobjc and once by dyld)
+	# but it's necessary for libobjc to initialize it's own C++ globals before the runtime is initialized.
+	# dyld goes by the section type, so it still runs them again later; builds with optimization have none in the 64-bit slices.
 	-Wl,-rename_section,__DATA,__mod_init_func,__DATA,__objc_init_func
 
 	"-Wl,-unexported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/../unexported_symbols"
