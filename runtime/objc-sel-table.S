@@ -23,13 +23,14 @@ __objc_opt_data:
 .long 0 /* table.flags */
 .long 0 /* table.selopt_offset */
 .long 0 /* table.headeropt_ro_offset */
-.long 0 /* table.clsopt_offset */	
-.long 0 /* table.protocolopt_offset */
+.long 0 /* table.clsopt_offset */
+.long 0 /* table.unused_protocolopt_offset */
 .long 0 /* table.headeropt_rw_offset */
-.long 0 /* table.unused_protocolopt2_offset */
+.long 0 /* table.protocolopt_offset */
 .long 0 /* table.largeSharedCachesClassOffset */
 .long 0 /* table.largeSharedCachesProtocolOffset */
-.space PAGE_MAX_SIZE-40
+.quad 0 /* table.relativeMethodSelectorBaseAddressOffset */
+.space PAGE_MAX_SIZE-48
 
 
 /* section of pointers that the shared cache optimizer wants to know about */
