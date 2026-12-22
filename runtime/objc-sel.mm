@@ -29,6 +29,33 @@
 static objc::ExplicitInitDenseSet<const char *> namedSelectors;
 static SEL search_builtins(const char *key);
 
+#if defined(DARLING)
+// Written once by sel_init, under the runtime lock and before any class is
+// realized, then only read; same discipline as `opt` and `preoptimized`.
+static uintptr_t cachedRelativeMethodBase;
+
+uintptr_t sharedCacheRelativeMethodBase()
+{
+    return cachedRelativeMethodBase;
+}
+
+static void initSharedCacheRelativeMethodBase()
+{
+#if SUPPORT_PREOPT
+    // Modern caches encode small-method selector offsets from this selector.
+    // Its absence identifies older caches whose offsets remain field-relative.
+    cachedRelativeMethodBase = (uintptr_t)_dyld_get_objc_selector("\xF0\x9F\xA4\xAF");
+
+    size_t cacheLength;
+    if (PrintPreopt && !cachedRelativeMethodBase && _dyld_get_shared_cache_range(&cacheLength)) {
+        _objc_inform("PREOPTIMIZATION: shared cache is mapped but has no small-method "
+                     "selector base; small-method selectors decode "
+                     "field-relative");
+    }
+#endif
+}
+#endif
+
 
 /***********************************************************************
 * sel_init
@@ -40,6 +67,10 @@ void sel_init(size_t selrefCount)
     if (PrintPreopt) {
         _objc_inform("PREOPTIMIZATION: using dyld selector opt");
     }
+#endif
+
+#if defined(DARLING)
+    initSharedCacheRelativeMethodBase();
 #endif
 
   namedSelectors.init((unsigned)selrefCount);
