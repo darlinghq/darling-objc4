@@ -715,6 +715,14 @@ static const uint32_t *getLibobjcInitializerOffsets(size_t *outCount) {
 __attribute__((noinline))
 static void static_init()
 {
+#ifdef DARLING
+    // CMakeLists.txt renames __mod_init_func so that dyld does not run these a second time.
+    unsigned long size = 0;
+    auto inits = (void (**)(void))getsectiondata(libobjc_header, "__DATA", "__objc_init_func", &size);
+    for (size_t i = 0; i < size / sizeof(inits[0]); i++) {
+        inits[i]();
+    }
+#endif
     size_t count;
     auto offsets = getLibobjcInitializerOffsets(&count);
     for (size_t i = 0; i < count; i++) {
@@ -726,8 +734,10 @@ static void static_init()
 #endif
     }
 #if DEBUG
+#ifndef DARLING // its initializers are pointers, run above
     if (count == 0)
         _objc_inform("No static initializers found in libobjc. This is unexpected for a debug build. Make sure the 'markgc' build phase ran on this dylib. This process is probably going to crash momentarily due to using uninitialized global data.");
+#endif
 #elif __has_feature(address_sanitizer)
     // Don't check either way for ASan builds.
 #else
@@ -937,6 +947,7 @@ void _objc_init(void)
         unmap_image,
         _objc_patch_root_of_class,
     };
+#endif
     _dyld_objc_register_callbacks((_dyld_objc_callbacks*)&callbacks);
 
     didCallDyldNotifyRegister = true;
