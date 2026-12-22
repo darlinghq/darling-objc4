@@ -56,7 +56,7 @@ struct objc_headeropt_ro_t {
     header_info *get(const headerType *mhdr) const
     {
         int32_t start = 0;
-        int32_t end = count;
+        int32_t end = (int32_t)count - 1; // get(count) asserts
         while (start <= end) {
             int32_t i = (start+end)/2;
             header_info &hi = get(i);
