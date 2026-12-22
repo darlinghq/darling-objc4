@@ -36,7 +36,13 @@
 ExplicitInitLock<mutex_t> crashlog_lock;
 
 
+#ifdef DARLING // its <os/reason_private.h> declares os_fault_with_payload() without C linkage
+__BEGIN_DECLS
 #include <os/reason_private.h>
+__END_DECLS
+#else
+#include <os/reason_private.h>
+#endif
 #include <os/variant_private.h>
 
 #include <sandbox/private.h>
@@ -118,11 +124,13 @@ static void _objc_syslog(const char *message)
 {
     bool do_stderr = true;
 
+#ifndef DARLING // no sandbox profile is enforced, so do what Apple does outside a sandbox
     if (sandbox_check(getpid(), "network-outbound",
                       SANDBOX_FILTER_PATH, "/private/var/run/syslog")) {
         _simple_asl_log(ASL_LEVEL_ERR, nil, message);
         do_stderr = also_do_stderr();
     }
+#endif
 
     if (do_stderr) {
         write(STDERR_FILENO, message, strlen(message));
@@ -155,21 +163,41 @@ void __objc_error(id rcv, const char *fmt, ...)
 static __attribute__((noreturn, cold, format(printf, 3, 0)))
 void _objc_fatalv(uint64_t reason, uint64_t flags, const char *fmt, va_list ap)
 {
+    // The fatal path often runs because allocation failed (e.g. the bad-alloc
+    // handler), so fall back to stack buffers when the asprintf family fails.
+    char stackbuf1[1024], stackbuf2[1100];
+    bool alloc_failed = false;
+    va_list ap2;
+    va_copy(ap2, ap);
     char *buf1;
-    _objc_vasprintf(&buf1, fmt, ap);
+    if (_objc_vasprintf(&buf1, fmt, ap) < 0) {
+        vsnprintf(stackbuf1, sizeof(stackbuf1), fmt, ap2);
+        buf1 = stackbuf1;
+        alloc_failed = true;
+    }
+    va_end(ap2);
 
     char *buf2;
-    _objc_asprintf(&buf2, "objc[%d]: %s\n", getpid(), buf1);
+    if (_objc_asprintf(&buf2, "objc[%d]: %s\n", getpid(), buf1) < 0) {
+        snprintf(stackbuf2, sizeof(stackbuf2), "objc[%d]: %s\n", getpid(), buf1);
+        buf2 = stackbuf2;
+        alloc_failed = true;
+    }
     _objc_syslog(buf2);
 
     if (DebugDontCrash) {
         char *buf3;
-        _objc_asprintf(&buf3, "objc[%d]: HALTED\n", getpid());
+        if (_objc_asprintf(&buf3, "objc[%d]: HALTED\n", getpid()) < 0) {
+            snprintf(stackbuf2, sizeof(stackbuf2), "objc[%d]: HALTED\n", getpid());
+            buf3 = stackbuf2;
+            alloc_failed = true;
+        }
         _objc_syslog(buf3);
         _Exit(1);
     }
     else {
-        _objc_crashlog(buf1);
+        // Recording the crash log allocates too (and takes a tracked lock in debug builds).
+        if (!alloc_failed) _objc_crashlog(buf1);
         abort_with_reason(OS_REASON_OBJC, reason, buf1, flags);
     }
 }

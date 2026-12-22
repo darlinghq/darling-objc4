@@ -2410,7 +2410,7 @@ objc_loadClassref(_Nullable Class * _Nonnull clsref)
         return (Class)cls;
 
     auto stub = (stub_class_t *)(cls & ~1ULL);
-    Class initialized = stub->initializer((Class)stub, nil);
+    Class initialized = stub->strippedInitializer()((Class)stub, nil);
     atomicClsref->store((uintptr_t)initialized, std::memory_order_relaxed);
     return initialized;
 }
@@ -3349,7 +3349,7 @@ static void realizeAllClassesInImage(header_info *hi)
             // Drop the lock while calling the initializer, it will
             // probably call back into libobjc.
             runtimeLock.unlock();
-            stublist[i]->initializer((Class)stublist[i], nil);
+            stublist[i]->strippedInitializer()((Class)stublist[i], nil);
             runtimeLock.lock();
         }
     }

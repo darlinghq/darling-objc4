@@ -22,6 +22,9 @@
  */
 
 #include "objc-private.h"
+#ifdef DARLING
+#include <dlfcn.h>
+#endif
 #include "NSObject.h"
 
 #include "objc-weak.h"
@@ -110,11 +113,18 @@ static void _initializeSwiftRefcountingThenCallRelease(id objc);
 PtrauthGlobalAtomicFunction<id(*)(id)> swiftRetain{&_initializeSwiftRefcountingThenCallRetain};
 PtrauthGlobalAtomicFunction<void(*)(id)> swiftRelease{&_initializeSwiftRefcountingThenCallRelease};
 
+#ifndef DARLING
 extern "C" id swift_retain(id);
 extern "C" void swift_release(id);
+#endif
 
 ALWAYS_INLINE
 static void _initializeSwiftRefcounting() {
+#ifdef DARLING
+    // ld64 here cannot delay-load libswiftCore. Only Swift objects get here, so it is loaded.
+    auto swift_retain = (id(*)(id))dlsym(RTLD_DEFAULT, "swift_retain");
+    auto swift_release = (void(*)(id))dlsym(RTLD_DEFAULT, "swift_release");
+#endif
     swiftRetain.store(swift_retain, memory_order_relaxed);
     ASSERT(swiftRetain.load(memory_order_relaxed));
     swiftRelease.store(swift_release, memory_order_relaxed);
@@ -2422,6 +2432,12 @@ __attribute__((objc_nonlazy_class))
 
 + (void)initialize {
 }
+
+#ifdef DARLING
+// objc/NSObject.h declares +load on the root class, so "[super load]" is valid in any +load.
++ (void)load {
+}
+#endif
 
 + (id)self {
     return (id)self;

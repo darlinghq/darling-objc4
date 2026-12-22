@@ -30,8 +30,10 @@
 #define _OBJC_LOCKDEBUG_H
 
 // Define LOCKDEBUG if it isn't already set
+// Lock debugging records every lock taken in a hash table, side table retain and release included,
+// and Darling's default build type keeps DEBUG, so it has to be asked for.
 #ifndef LOCKDEBUG
-#   if DEBUG
+#   if DEBUG && (!defined(DARLING) || defined(DARLING_OBJC_LOCKDEBUG))
 #       define LOCKDEBUG 1
 #   else
 #       define LOCKDEBUG 0

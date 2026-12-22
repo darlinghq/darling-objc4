@@ -54,6 +54,12 @@
 #   define SUPPORT_MOD 1
 #endif
 
+#ifdef DARLING
+// Must agree with DEBUG; derive it here rather than from the build system, which cannot know
+// whether NDEBUG ends up defined (e.g. distributions that build RelWithDebInfo without it).
+#define OBJC_IS_DEBUG_BUILD DEBUG
+#endif
+
 // Define SUPPORT_PREOPT=1 to enable dyld shared cache optimizations
 #   define SUPPORT_PREOPT 1
 
@@ -163,7 +169,7 @@
 
 // Define HAVE_TASK_RESTARTABLE_RANGES to enable usage of
 // task_restartable_ranges_synchronize()
-#if   TARGET_OS_SIMULATOR || defined(__i386__) || defined(__arm__) || !TARGET_OS_MAC
+#if   TARGET_OS_SIMULATOR || defined(__i386__) || defined(__arm__) || !TARGET_OS_MAC || defined(DARLING)
 #   define HAVE_TASK_RESTARTABLE_RANGES 0
 #else
 #   define HAVE_TASK_RESTARTABLE_RANGES 1
@@ -367,7 +373,7 @@
 // Whether to use Rosetta APIs. macOS and iOS use it, but not simulators or
 // other platforms. visionOS sets TARGET_OS_IOS in the internal SDK so we need
 // to explicitly exclude that
-#if   (TARGET_OS_OSX || TARGET_OS_IOS) && !TARGET_OS_VISION && !TARGET_OS_SIMULATOR
+#if   (TARGET_OS_OSX || TARGET_OS_IOS) && !TARGET_OS_VISION && !TARGET_OS_SIMULATOR && !defined(DARLING)
 #define OBJC_USE_ROSETTA 1
 #else
 #define OBJC_USE_ROSETTA 0

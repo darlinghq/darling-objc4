@@ -940,6 +940,11 @@ inline void operator delete(void* p) noexcept(true) { free(p); }
 inline void operator delete[](void* p) noexcept(true) { free(p); }
 inline void operator delete(void* p, const std::nothrow_t&) noexcept(true) { free(p); }
 inline void operator delete[](void* p, const std::nothrow_t&) noexcept(true) { free(p); }
+#ifdef DARLING
+// C++14 sized deallocation must use the same private allocator as new.
+inline void operator delete(void* p, std::size_t) noexcept(true) { free(p); }
+inline void operator delete[](void* p, std::size_t) noexcept(true) { free(p); }
+#endif
 #pragma clang diagnostic pop
 #endif
 

@@ -1021,7 +1021,9 @@ void cache_t::destroy()
 #endif
     if (canBeFreed()) {
         if (PrintCaches) recordDeadCache(capacity());
+#if !defined(DARLING) // never freed, as in collect_free()
         free(buckets());
+#endif
     }
 }
 
@@ -1295,6 +1297,15 @@ void cache_t::collect_free(bucket_t *data, mask_t capacity)
     lockdebug::assert_locked(&cacheUpdateLock);
 #else
     lockdebug::assert_locked(&runtimeLock.get());
+#endif
+
+#if defined(DARLING)
+    // Never free an old bucket array. Without restartable ranges _collecting_in_critical() relies on
+    // task_threads + thread_get_state, which does not see threads inside objc_msgSend here, so freeing
+    // unmaps an array another thread is reading (measured 2026-10-22: intermittent xcodebuild crash).
+    (void)data;
+    (void)capacity;
+    return;
 #endif
 
     if (PrintCaches) recordDeadCache(capacity);

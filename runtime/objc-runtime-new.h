@@ -673,6 +673,15 @@ struct RelativePointer: nocopy_t {
 struct stub_class_t {
     uintptr_t isa;
     _objc_swiftMetadataInitializer StubClassInitializerPtrauth initializer;
+
+#if defined(DARLING) && __arm64__ && !__has_feature(ptrauth_calls)
+    // Signed in arm64e binaries (see objc-ptrauth.h).
+    _objc_swiftMetadataInitializer strippedInitializer() const {
+        return (_objc_swiftMetadataInitializer)_objc_darling_strip_signature((uintptr_t)initializer);
+    }
+#else
+    _objc_swiftMetadataInitializer strippedInitializer() const { return initializer; }
+#endif
 };
 
 // A pointer modifier that does nothing to the pointer.
@@ -1089,7 +1098,12 @@ public:
                 return smallIMP;
             }
             case Kind::big:
+#if defined(DARLING) && __arm64__ && !__has_feature(ptrauth_calls)
+                // arm64e binaries sign the IMPs in non-relative method lists (see objc-ptrauth.h).
+                return (IMP)_objc_darling_strip_signature((uintptr_t)big().imp);
+#else
                 return big().imp;
+#endif
             case Kind::bigSigned:
                 return bigSigned().imp;
         }
@@ -1107,7 +1121,11 @@ public:
                 return small().imp.getRaw();
             }
             case Kind::big:
+#if defined(DARLING) && __arm64__ && !__has_feature(ptrauth_calls)
+                return (void *)_objc_darling_strip_signature((uintptr_t)big().imp);
+#else
                 return (void *)big().imp;
+#endif
             case Kind::bigSigned:
                 return (void *)bigSigned().imp;
         }
@@ -1352,6 +1370,9 @@ struct method_list_t : entsize_list_tt<method_t, method_list_t, 0xffff0003, meth
                                         ptrauth_blend_discriminator(address,
                                                                     discriminator));
 #   endif
+#elif defined(DARLING) && __arm64__
+            // arm64e binaries sign these pointers (see objc-ptrauth.h).
+            ptr = (T *)_objc_darling_strip_signature((uintptr_t)ptr);
 #endif
             return ptr;
         }
@@ -1621,7 +1642,13 @@ struct class_ro_t {
 
     _objc_swiftMetadataInitializer swiftMetadataInitializer() const {
         if (flags & RO_HAS_SWIFT_INITIALIZER) {
+#if defined(DARLING) && __arm64__ && !__has_feature(ptrauth_calls)
+            // Signed like method list IMPs in arm64e binaries (see objc-ptrauth.h).
+            return (_objc_swiftMetadataInitializer)_objc_darling_strip_signature(
+                (uintptr_t)_swiftMetadataInitializer_NEVER_USE[0]);
+#else
             return _swiftMetadataInitializer_NEVER_USE[0];
+#endif
         } else {
             return nil;
         }
@@ -2663,6 +2690,9 @@ struct objc_class : objc_object {
 #   else
         return (Class)ptrauth_strip((void *)superclass, ISA_SIGNING_KEY);
 #   endif
+#elif defined(DARLING) && __arm64__
+        // arm64e binaries store a signed superclass pointer (see objc-ptrauth.h).
+        return (Class)_objc_darling_strip_signature((uintptr_t)superclass);
 #else
         return superclass;
 #endif
