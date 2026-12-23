@@ -7296,8 +7296,8 @@ method_lists_contains_any(T *mlists, T *end,
 
 static method_t *getMethodFromRelativeList(relative_list_list_t<method_list_t> *list, SEL sel) {
     // Relative lists never have a match for selectors outside the shared
-    // cache.
-    if (!objc::inSharedCache((uintptr_t)sel))
+    // cache. Without the cache's selector table, any selector can match.
+    if (!DisablePreattachedCategories && !objc::inSharedCache((uintptr_t)sel))
         return nullptr;
 
     for (auto mlists = list->beginLists(),
