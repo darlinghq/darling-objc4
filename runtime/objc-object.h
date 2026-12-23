@@ -314,7 +314,11 @@ objc_object::initClassIsa(Class cls)
 inline void
 objc_object::initProtocolIsa(Class cls)
 {
-    return initInstanceIsa(cls, false);
+    if (DisableNonpointerIsa  ||  cls->instancesRequireRawIsa()) {
+        initIsa(cls, false/*not nonpointer*/, false);
+    } else {
+        initInstanceIsa(cls, false);
+    }
 }
 
 inline void 
