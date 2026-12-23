@@ -7819,6 +7819,7 @@ objc_duplicateClass(Class original, const char *name,
     }
 
     duplicate->chooseClassArrayIndex();
+    if (original->instancesRequireRawIsa()) duplicate->setInstancesRequireRawIsa();
 
     if (duplicate->getSuperclass()) {
         addSubclass(duplicate->getSuperclass(), duplicate);
@@ -7908,6 +7909,8 @@ static void objc_initializeClassPair_internal(Class superclass, const char *name
     meta->cache.setBit(FAST_CACHE_META);
 #endif
     meta->setInstancesRequireRawIsa();
+    // realizeClassWithoutSwift() does this for other classes.
+    if (DisableNonpointerIsa) cls->setInstancesRequireRawIsa();
 
     // Connect to superclasses and metaclasses
     cls->initClassIsa(meta);
