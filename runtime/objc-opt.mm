@@ -469,6 +469,10 @@ void preopt_init(void)
         preoptimized = NO;
         opt = nil;
         disableSharedCacheProtocolOptimizations();
+#if defined(DARLING)
+        // The cache's categories were attached for images that Darling may not have loaded. Attach them all ourselves.
+        DisablePreattachedCategories = On;
+#endif
 
         if (PrintPreopt) {
             _objc_inform("PREOPTIMIZATION: is DISABLED %s", failure);

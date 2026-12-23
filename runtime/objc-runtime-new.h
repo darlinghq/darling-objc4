@@ -1409,6 +1409,8 @@ struct relative_list_list_t : entsize_list_tt<relative_list_list_entry_t, relati
         // pretend everything is loaded.
         return true;
 #else
+        // Only the class's own list is used then, and there may be no table to look in.
+        if (slowpath(DisablePreattachedCategories)) return true;
         // Check if the entry's image is loaded.
         return objc_debug_headerInfoRWs->headers[entry.imageIndex].getLoaded();
 #endif
