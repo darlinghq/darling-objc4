@@ -1262,6 +1262,10 @@ fixupMethodList(method_list_t *mlist, bool bundleCopy, bool sort)
     runtimeLock.assertLocked();
     ASSERT(!mlist->isFixedUp());
 
+    // Empty lists embedded in shared-cache relative_list_list_t must not be mutated.
+    if (mlist->count == 0)
+        return;
+
     // fixme lock less in attachMethodLists ?
     // dyld3 may have already uniqued, but not sorted, the list
     if (!mlist->isUniqued()) {
@@ -1361,12 +1365,12 @@ class_rw_t::extAlloc(const class_ro_t *ro, bool deepCopy)
     // have not been deep-copied
     //
     // This is probably wrong and ought to be fixed some day
-    property_list_t *proplist = ro->baseProperties;
+    property_list_t *proplist = ro->baseProperties();
     if (proplist) {
         rwe->properties.attachLists(&proplist, 1);
     }
 
-    protocol_list_t *protolist = ro->baseProtocols;
+    protocol_list_t *protolist = ro->baseProtocols();
     if (protolist) {
         rwe->protocols.attachLists(&protolist, 1);
     }
@@ -1494,12 +1498,12 @@ static void methodizeClass(Class cls, Class previously)
         if (rwe) rwe->methods.attachLists(&list, 1);
     }
 
-    property_list_t *proplist = ro->baseProperties;
+    property_list_t *proplist = ro->baseProperties();
     if (rwe && proplist) {
         rwe->properties.attachLists(&proplist, 1);
     }
 
-    protocol_list_t *protolist = ro->baseProtocols;
+    protocol_list_t *protolist = ro->baseProtocols();
     if (rwe && protolist) {
         rwe->protocols.attachLists(&protolist, 1);
     }
@@ -5801,7 +5805,7 @@ _classConformsToProtocol_unrealized(Class _Nonnull cls,
         protocols = cls->data()->protocols();
     } else {
         auto ro = cls->bits.safe_ro();
-        protocols = protocol_array_t{ro->baseProtocols};
+        protocols = protocol_array_t{ro->baseProtocols()};
     }
 
     for (const auto& protoRef : protocols) {
