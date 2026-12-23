@@ -4323,21 +4323,19 @@ fixupProtocol(protocol_t *proto)
 
 
 /***********************************************************************
-* fixupProtocolIfNeeded
+* fixupProtocolIfNeeded_nolock
 * Fixes up all of a protocol's method lists if they aren't fixed up already.
-* Locking: write-locks runtimeLock.
+* The fix-up decision is made under runtimeLock, as in Apple objc4-912.3.
+* Locking: runtimeLock must be held by the caller.
 **********************************************************************/
 static void 
-fixupProtocolIfNeeded(protocol_t *proto)
+fixupProtocolIfNeeded_nolock(protocol_t *proto)
 {
-    runtimeLock.assertUnlocked();
+    runtimeLock.assertLocked();
     ASSERT(proto);
 
     if (!proto->isFixedUp()) {
-        mutex_locker_t lock(runtimeLock);
-        // Another thread may have fixed the protocol up while this one
-        // waited for the lock; fixing it up twice trips setFixedUp().
-        if (!proto->isFixedUp()) fixupProtocol(proto);
+        fixupProtocol(proto);
     }
 }
 
@@ -4410,9 +4408,8 @@ Method
 protocol_getMethod(protocol_t *proto, SEL sel, bool isRequiredMethod, bool isInstanceMethod, bool recursive)
 {
     if (!proto) return nil;
-    fixupProtocolIfNeeded(proto);
-
     mutex_locker_t lock(runtimeLock);
+    fixupProtocolIfNeeded_nolock(proto);
     return protocol_getMethod_nolock(proto, sel, isRequiredMethod, 
                                      isInstanceMethod, recursive);
 }
@@ -4471,9 +4468,8 @@ _protocol_getMethodTypeEncoding(Protocol *proto_gen, SEL sel,
     protocol_t *proto = newprotocol(proto_gen);
 
     if (!proto) return nil;
-    fixupProtocolIfNeeded(proto);
-
     mutex_locker_t lock(runtimeLock);
+    fixupProtocolIfNeeded_nolock(proto);
     return protocol_getMethodTypeEncoding_nolock(proto, sel, 
                                                  isRequiredMethod, 
                                                  isInstanceMethod);
@@ -4623,9 +4619,8 @@ protocol_copyMethodDescriptionList(Protocol *p,
         return nil;
     }
 
-    fixupProtocolIfNeeded(proto);
-
     mutex_locker_t lock(runtimeLock);
+    fixupProtocolIfNeeded_nolock(proto);
 
     method_list_t *mlist = 
         getProtocolMethodList(proto, isRequiredMethod, isInstanceMethod);
