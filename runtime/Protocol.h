@@ -28,7 +28,7 @@
 #ifndef _OBJC_PROTOCOL_H_
 #define _OBJC_PROTOCOL_H_
 
-#if __has_feature(modules) || !__OBJC__
+#if !__OBJC__  ||  (__has_feature(modules)  &&  __OBJC2__)
 
 // typedef Protocol is here:
 #include <objc/runtime.h>

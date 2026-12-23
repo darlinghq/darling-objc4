@@ -168,7 +168,7 @@
 /* OBJC_ISA_AVAILABILITY: `isa` will be deprecated or unavailable 
  * in the future */
 #if !defined(OBJC_ISA_AVAILABILITY)
-#   if __OBJC2__
+#   if __OBJC2__  ||  __LP64__
 #       define OBJC_ISA_AVAILABILITY  __attribute__((deprecated))
 #   else
 #       define OBJC_ISA_AVAILABILITY  /* still available */
@@ -178,7 +178,7 @@
 
 /* OBJC2_UNAVAILABLE: unavailable in objc 2.0, deprecated in Leopard */
 #if !defined(OBJC2_UNAVAILABLE)
-#   if __OBJC2__
+#   if __OBJC2__  ||  __LP64__
 #       define OBJC2_UNAVAILABLE UNAVAILABLE_ATTRIBUTE
 #   else
         /* plain C code also falls here, but this is close enough */

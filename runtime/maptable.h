@@ -201,6 +201,12 @@ OBJC_EXPORT const NXMapTablePrototype NXStrValueMapPrototype
       isEqual is strcmp;
       free is no-op. */
 
+#if !__OBJC2__  &&  !__LP64__
+OBJC_EXPORT const NXMapTablePrototype NXObjectMapPrototype
+    OBJC2_UNAVAILABLE;
+    /* for objects; uses methods: hash, isEqual:, free, all for key. */
+#endif
+
 __END_DECLS
 
 #endif /* _OBJC_MAPTABLE_H_ */

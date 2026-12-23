@@ -52,7 +52,7 @@ typedef struct objc_category *Category;
 /// An opaque type that represents an Objective-C declared property.
 typedef struct objc_property *objc_property_t;
 
-#if !__OBJC2__
+#if !__OBJC2__  &&  !__LP64__
 struct objc_class {
     Class _Nonnull isa  OBJC_ISA_AVAILABILITY;
 
@@ -1897,7 +1897,7 @@ _objc_flush_caches(Class _Nullable cls)
 
 /* Obsolete types */
 
-#if !__OBJC2__
+#if !__OBJC2__  &&  !__LP64__
 
 #define CLS_GETINFO(cls,infomask)        ((cls)->info & (infomask))
 #define CLS_SETINFO(cls,infomask)        ((cls)->info |= (infomask))
@@ -2044,6 +2044,7 @@ OBJC_EXPORT id _Nullable
 object_reallocFromZone(id _Nullable anObject, size_t nBytes, void * _Nullable z)
     OBJC2_UNAVAILABLE;
 
+#define OBSOLETE_OBJC_GETCLASSES 1
 OBJC_EXPORT void * _Nonnull
 objc_getClasses(void)
     OBJC2_UNAVAILABLE;
@@ -2091,6 +2092,7 @@ OBJC_EXPORT Class _Nullable
 objc_getOrigClass(const char * _Nonnull name)
     OBJC2_UNAVAILABLE;
 
+#define OBJC_NEXT_METHOD_LIST 1
 OBJC_EXPORT struct objc_method_list * _Nullable
 class_nextMethodList(Class _Nullable, void * _Nullable * _Nullable)
     OBJC2_UNAVAILABLE;

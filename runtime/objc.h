@@ -240,7 +240,7 @@ OBJC_EXPORT objc_objectptr_t _Nullable objc_unretainedPointer(id _Nullable obj)
 #endif
     ;
 
-#if !__OBJC2__
+#if !__OBJC2__  &&  !__LP64__
 
 // The following declarations are provided here for source compatibility.
 

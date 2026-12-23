@@ -36,7 +36,7 @@ struct objc_super {
     __unsafe_unretained _Nonnull id receiver;
 
     /// Specifies the particular superclass of the instance to message. 
-#if !defined(__cplusplus)  &&  !__OBJC2__
+#if !defined(__cplusplus)  &&  !__OBJC2__  &&  !__LP64__
     /* For compatibility with old objc-runtime.h header */
     __unsafe_unretained _Nonnull Class class;
 #else
@@ -357,7 +357,7 @@ objc_msgSendv_fpret(id _Nullable self, SEL _Nonnull op,
 /* The following marg_list macros are of marginal utility. They
  * are included for compatibility with the old objc-class.h header. */
 
-#if !__OBJC2__
+#if !__OBJC2__  &&  !__LP64__
 
 #define marg_prearg_size	0
 

@@ -27,7 +27,7 @@
 #include <objc/objc.h>
 #include <stdint.h>
 
-#if !__OBJC2__
+#if !__OBJC2__  &&  !__LP64__
 
 // compiler reserves a setjmp buffer + 4 words as localExceptionData
 
@@ -72,9 +72,7 @@ objc_exception_set_functions(objc_exception_functions_t * _Nullable table)
     OBJC_OSX_AVAILABLE_OTHERS_UNAVAILABLE(10.3);
 
 
-// !__OBJC2__
 #else
-// __OBJC2__
 
 typedef id _Nonnull (*objc_exception_preprocessor)(id _Nonnull exception);
 typedef int (*objc_exception_matcher)(Class _Nonnull catch_type,
@@ -131,7 +129,6 @@ OBJC_EXPORT void
 objc_removeExceptionHandler(uintptr_t token)
     OBJC_OSX_AVAILABLE_OTHERS_UNAVAILABLE(10.5);
 
-// __OBJC2__
 #endif
 
 #endif  // __OBJC_EXCEPTION_H_
