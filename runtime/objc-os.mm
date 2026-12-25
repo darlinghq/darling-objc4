@@ -461,6 +461,10 @@ map_images_nolock(unsigned mhCount, const char * const mhPaths[],
     header_info *hList[mhCount];
     uint32_t hCount;
     size_t selrefCount = 0;
+#if __OBJC2__
+    size_t execSelrefCount = 0;
+    size_t batchSelrefCount = 0;
+#endif
 
     // Perform first-time initialization if necessary.
     // This function is called before ordinary library initializers. 
@@ -491,20 +495,25 @@ map_images_nolock(unsigned mhCount, const char * const mhPaths[],
                 continue;
             }
             
+#if __OBJC2__
+            if (firstTime && !hi->hasPreoptimizedSelectors()) {
+                size_t count;
+                _getObjc2SelectorRefs(hi, &count);
+                batchSelrefCount = (count > SIZE_MAX - batchSelrefCount) ? SIZE_MAX : batchSelrefCount + count;
+                if (mhdr->filetype == MH_EXECUTE) {
+                    execSelrefCount = (count > SIZE_MAX - execSelrefCount) ? SIZE_MAX : execSelrefCount + count;
+                }
+                _getObjc2MessageRefs(hi, &count);
+                batchSelrefCount = (count > SIZE_MAX - batchSelrefCount) ? SIZE_MAX : batchSelrefCount + count;
+                if (mhdr->filetype == MH_EXECUTE) {
+                    execSelrefCount = (count > SIZE_MAX - execSelrefCount) ? SIZE_MAX : execSelrefCount + count;
+                }
+            }
+#endif
+
             if (mhdr->filetype == MH_EXECUTE) {
                 // Size some data structures based on main executable's size
-#if __OBJC2__
-                // If dyld3 optimized the main executable, then there shouldn't
-                // be any selrefs needed in the dynamic map so we can just init
-                // to a 0 sized map
-                if ( !hi->hasPreoptimizedSelectors() ) {
-                  size_t count;
-                  _getObjc2SelectorRefs(hi, &count);
-                  selrefCount += count;
-                  _getObjc2MessageRefs(hi, &count);
-                  selrefCount += count;
-                }
-#else
+#if !__OBJC2__
                 _getObjcSelectorRefs(hi, &selrefCount);
 #endif
                 
@@ -540,6 +549,10 @@ map_images_nolock(unsigned mhCount, const char * const mhPaths[],
     // executable does not contain Objective-C code but Objective-C 
     // is dynamically loaded later.
     if (firstTime) {
+#if __OBJC2__
+        size_t estUnique = batchSelrefCount / 2;
+        selrefCount = (estUnique > execSelrefCount) ? estUnique : execSelrefCount;
+#endif
         sel_init(selrefCount);
         arr_init();
 

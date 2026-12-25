@@ -3602,7 +3602,21 @@ void _read_images(header_info **hList, uint32_t hCount, int totalClasses, int un
     // Fix up @selector references
     static size_t UnfixedSelectors;
     {
+        /* Pre-scan selector refs outside selLock; running unconditionally also covers an hCount==0 launch batch. */
+        size_t batchSelrefs = 0;
+        for (EACH_HEADER) {
+            if (hi->hasPreoptimizedSelectors()) continue;
+            _getObjc2SelectorRefs(hi, &count);
+            if (count > SIZE_MAX - batchSelrefs) {
+                batchSelrefs = SIZE_MAX;
+                break;
+            }
+            batchSelrefs += count;
+        }
         mutex_locker_t lock(selLock);
+        if (batchSelrefs >= 4) {
+            sel_reserveNoLock(batchSelrefs / 4);
+        }
         for (EACH_HEADER) {
             if (hi->hasPreoptimizedSelectors()) continue;
 

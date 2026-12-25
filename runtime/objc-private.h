@@ -582,6 +582,9 @@ extern bool didCallDyldNotifyRegister;
 
 /* selectors */
 extern void sel_init(size_t selrefCount);
+#if __OBJC2__
+extern void sel_reserveNoLock(size_t expectedAdditional);
+#endif
 extern SEL sel_registerNameNoLock(const char *str, bool copy);
 
 extern SEL SEL_cxx_construct;
