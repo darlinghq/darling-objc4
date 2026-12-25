@@ -37,6 +37,12 @@
 #include "Protocol.h"
 #include "NSObject.h"
 
+#if defined(DARLING) && __has_feature(modules)
+// Protocol.h leaves this out then, and Protocol would become a root class.
+@interface Protocol : NSObject
+@end
+#endif
+
 // __IncompleteProtocol is used as the return type of objc_allocateProtocol().
 
 // Old ABI uses NSObject as the superclass even though Protocol uses Object
