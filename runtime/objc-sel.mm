@@ -27,6 +27,8 @@
 #include "DenseMapExtras.h"
 
 static objc::ExplicitInitDenseSet<const char *> namedSelectors;
+/* Cap single allocation at 4M entries (8M buckets = 64 MiB on 64-bit, 32 MiB on 32-bit). */
+static constexpr size_t MaxSelReserve = 1u << 22;
 static SEL search_builtins(const char *key);
 
 #if defined(DARLING)
@@ -73,7 +75,8 @@ void sel_init(size_t selrefCount)
     initSharedCacheRelativeMethodBase();
 #endif
 
-  namedSelectors.init((unsigned)selrefCount);
+    size_t clamped = selrefCount > MaxSelReserve ? MaxSelReserve : selrefCount;
+    namedSelectors.init((unsigned)clamped);
 
     // Register selectors used by libobjc
 
@@ -81,6 +84,22 @@ void sel_init(size_t selrefCount)
 
     SEL_cxx_construct = sel_registerNameNoLock(".cxx_construct", NO);
     SEL_cxx_destruct = sel_registerNameNoLock(".cxx_destruct", NO);
+}
+
+
+void sel_reserveNoLock(size_t expectedAdditional)
+{
+    selLock.assertLocked();
+    if (expectedAdditional == 0) return;
+
+    size_t current = namedSelectors.get().size();
+    size_t target;
+    if (expectedAdditional >= MaxSelReserve || current >= MaxSelReserve - expectedAdditional) {
+        target = MaxSelReserve;
+    } else {
+        target = current + expectedAdditional;
+    }
+    namedSelectors.get().reserve((unsigned)target);
 }
 
 
