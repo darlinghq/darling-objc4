@@ -4183,7 +4183,17 @@ void _read_images(mapped_image_info infosParam[], uint32_t hCount, int totalClas
 
     static size_t UnfixedSelectors;
     {
+        /* Count the selector refs outside selLock */
+        size_t batchSelrefs = 0;
+        for (auto& info : infos) {
+            if (info.dyldObjCRefsOptimized()) continue;
+            info.hi->selrefs(&count);
+            batchSelrefs += count;
+        }
         mutex_locker_t lock(selLock);
+        if (batchSelrefs >= 4) {
+            sel_reserveNoLock(batchSelrefs / 4);
+        }
         for (auto& info : infos) {
             if (info.dyldObjCRefsOptimized()) continue;
 

@@ -332,7 +332,8 @@ map_images_nolock(unsigned mhCount, const struct _dyld_objc_notify_mapped_info i
 
     mapped_image_info mappedInfos[mhCount];
     uint32_t hCount;
-    size_t selrefCount = 0;
+    size_t execSelrefCount = 0;
+    size_t batchSelrefCount = 0;
 
     *disabledClassROEnforcement = false;
 
@@ -396,20 +397,16 @@ map_images_nolock(unsigned mhCount, const struct _dyld_objc_notify_mapped_info i
 
             mapped_image_info mappedInfo{hi, infos[i]};
 
+            if (firstTime && !mappedInfo.dyldObjCRefsOptimized()) {
+                size_t count, imageCount;
+                hi->selrefs(&imageCount);
+                hi->messagerefs(&count);
+                imageCount += count;
+                batchSelrefCount += imageCount;
+                if (mhdr == executableMH) execSelrefCount = imageCount;
+            }
+
             if (mhdr == executableMH) {
-                // Size some data structures based on main executable's size
-
-                // If dyld3 optimized the main executable, then there shouldn't
-                // be any selrefs needed in the dynamic map so we can just init
-                // to a 0 sized map
-                if (mappedInfo.dyldObjCRefsOptimized()) {
-                  size_t count;
-                  hi->selrefs(&count);
-                  selrefCount += count;
-                  hi->messagerefs(&count);
-                  selrefCount += count;
-                }
-
 #if SUPPORT_GC_COMPAT
                 // Halt if this is a GC app.
                 if (shouldRejectGCApp(hi)) {
@@ -452,7 +449,8 @@ map_images_nolock(unsigned mhCount, const struct _dyld_objc_notify_mapped_info i
     // executable does not contain Objective-C code but Objective-C 
     // is dynamically loaded later.
     if (firstTime) {
-        sel_init(selrefCount);
+        size_t estUnique = batchSelrefCount / 2;
+        sel_init(estUnique > execSelrefCount ? estUnique : execSelrefCount);
         arr_init();
 
 #if SUPPORT_GC_COMPAT
