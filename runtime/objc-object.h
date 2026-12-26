@@ -1580,7 +1580,11 @@ void moveTLSAutoreleaseToPool(ReturnAutoreleaseInfo info);
 static ALWAYS_INLINE void *
 clientReturnAddress(void) {
 #if DEBUG
-    const struct mach_header *libobjcHeader = dyld_image_header_containing_address((void *)objc_retain);
+    // Same result as asking dyld on every frame: all libobjc code is in __TEXT.
+    extern const uint8_t libobjcTextStart __asm("segment$start$__TEXT");
+    extern const uint8_t libobjcTextEnd   __asm("segment$end$__TEXT");
+    uintptr_t textStart = (uintptr_t)&libobjcTextStart;
+    uintptr_t textSize  = (uintptr_t)&libobjcTextEnd - textStart;
 
     // Ignore warnings about non-zero arguments to __builtin_return_address. We
     // will only use it on libobjc frames, which should be safe, and we only do
@@ -1591,7 +1595,7 @@ clientReturnAddress(void) {
 #define FRAME(n) do { \
     void *candidate = __builtin_return_address(n); \
     if (!candidate) return prev; \
-    if (dyld_image_header_containing_address(candidate) != libobjcHeader) \
+    if ((uintptr_t)candidate - textStart >= textSize) \
         return candidate; \
     prev = candidate; \
 } while(0)
