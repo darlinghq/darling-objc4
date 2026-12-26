@@ -118,7 +118,8 @@ if [ "${CHECK_BASELINE:-1}" = "1" ]; then
     if [ -n "${BASELINE_SEL_MM:-}" ]; then
         cp "$BASELINE_SEL_MM" "$base_src"
     else
-        git -C "$repo" show origin/master:runtime/objc-sel.mm > "$base_src"
+        # the last 951.7 version without the reserve
+        git -C "$repo" show e75e1b71d535d3f6327f9a18d0dd1c0486eea7d4:runtime/objc-sel.mm > "$base_src"
     fi
     echo "=== baseline red check (expected FAIL on zero grows) ==="
     set +e
