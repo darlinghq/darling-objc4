@@ -59,8 +59,8 @@ void operator delete(void *p, std::size_t) noexcept {
     }
 }
 
-void MockLock::assertLocked() { assert(g_lock_held); }
-void MockLock::assertUnlocked() { assert(!g_lock_held); }
+void lockdebug::assert_locked(MockLock *) { assert(g_lock_held); }
+void lockdebug::assert_unlocked(MockLock *) { assert(!g_lock_held); }
 MockLocker::MockLocker(MockLock &, bool lockIt) : locked(lockIt) {
     if (locked) { assert(!g_lock_held); g_lock_held = true; }
 }

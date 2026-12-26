@@ -27,7 +27,7 @@
 #include <objc/objc.h>
 #include <stdint.h>
 
-#if !__OBJC2__
+#if !__OBJC2__  &&  !__LP64__
 
 // compiler reserves a setjmp buffer + 4 words as localExceptionData
 
@@ -72,9 +72,7 @@ objc_exception_set_functions(objc_exception_functions_t * _Nullable table)
     OBJC_OSX_AVAILABLE_OTHERS_UNAVAILABLE(10.3);
 
 
-// !__OBJC2__
 #else
-// __OBJC2__
 
 typedef id _Nonnull (*objc_exception_preprocessor)(id _Nonnull exception);
 typedef int (*objc_exception_matcher)(Class _Nonnull catch_type,
@@ -89,11 +87,11 @@ typedef void (*objc_exception_handler)(id _Nullable unused,
  * 
  * @param exception The exception to be thrown.
  */
-OBJC_EXPORT void
+OBJC_COLD OBJC_EXPORT OBJC_NORETURN void
 objc_exception_throw(id _Nonnull exception)
     OBJC_AVAILABLE(10.5, 2.0, 9.0, 1.0, 2.0);
 
-OBJC_EXPORT void
+OBJC_COLD OBJC_EXPORT OBJC_NORETURN void
 objc_exception_rethrow(void)
     OBJC_AVAILABLE(10.5, 2.0, 9.0, 1.0, 2.0);
 
@@ -105,7 +103,7 @@ OBJC_EXPORT void
 objc_end_catch(void)
     OBJC_AVAILABLE(10.5, 2.0, 9.0, 1.0, 2.0);
 
-OBJC_EXPORT void
+OBJC_COLD OBJC_EXPORT OBJC_NORETURN void
 objc_terminate(void)
     OBJC_AVAILABLE(10.8, 6.0, 9.0, 1.0, 2.0);
 
@@ -131,7 +129,6 @@ OBJC_EXPORT void
 objc_removeExceptionHandler(uintptr_t token)
     OBJC_OSX_AVAILABLE_OTHERS_UNAVAILABLE(10.5);
 
-// __OBJC2__
 #endif
 
 #endif  // __OBJC_EXCEPTION_H_

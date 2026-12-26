@@ -19,16 +19,28 @@ set(CMAKE_C_FLAGS_DEBUG "-ggdb")
 set(CMAKE_CXX_FLAGS_DEBUG "-ggdb")
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -nostdinc -O2 -D__DARWIN_UNIX03 -fPIC -fblocks -fobjc-legacy-dispatch -fvisibility-inlines-hidden -fstrict-aliasing -fno-delete-null-pointer-checks")
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -nostdinc -nostdinc++ -O2 -std=gnu++14 -D__DARWIN_UNIX03 -fPIC -fblocks -fobjc-legacy-dispatch \
+# The language standard is set per runtime below
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -nostdinc -nostdinc++ -O2 -D__DARWIN_UNIX03 -fPIC -fblocks -fobjc-legacy-dispatch \
 			-fno-rtti -fno-exceptions -Wno-c++11-narrowing -fvisibility-inlines-hidden -Wno-invalid-offsetof -Wno-deprecated-objc-isa-usage \
 			-Wno-cast-of-sel-type -Wstrict-aliasing=2 -Wstrict-overflow=4 -fstrict-aliasing -fno-delete-null-pointer-checks")
 
 add_definitions(-DOBJC_NO_GC)
 add_definitions(-DTARGET_OS_IPHONE=0 -DOS_OBJECT_USE_OBJC=0 -D_LIBCPP_VISIBLE="")
 
-include_directories(${CMAKE_CURRENT_SOURCE_DIR})
+# Two runtimes make one libobjc. This directory is objc4-951.7, for the 64-bit slices. It has no
+# 32-bit Mac runtime any more, so the i386 and ppc slices are built from ../legacy (objc4-818.2).
+set(objc_legacy_dir ${CMAKE_CURRENT_SOURCE_DIR}/../legacy)
 
-set(objc_SRCS
+# The SDK's <objc/...> headers are those of 951.7. The legacy runtime has to see its own.
+set(objc_legacy_include ${CMAKE_CURRENT_BINARY_DIR}/legacy-include)
+file(MAKE_DIRECTORY ${objc_legacy_include}/objc)
+file(GLOB objc_legacy_headers ${objc_legacy_dir}/*.h ${objc_legacy_dir}/OldClasses.subproj/*.h)
+foreach(header ${objc_legacy_headers})
+	get_filename_component(header_name ${header} NAME)
+	file(CREATE_LINK ${header} ${objc_legacy_include}/objc/${header_name} SYMBOLIC)
+endforeach()
+
+set(objc_common_SRCS
 	maptable.mm
 	hashtable2.mm
 	NSObject.mm
@@ -36,13 +48,10 @@ set(objc_SRCS
 	objc-auto.mm
 	objc-block-trampolines.mm
 	objc-cache.mm
-	objc-cache-old.mm
 	objc-class.mm
-	objc-class-old.mm
 	objc-errors.mm
 	objc-exception.mm
 	objc-file.mm
-	objc-file-old.mm
 	objc-initialize.mm
 	objc-layout.mm
 	objc-loadmethod.mm
@@ -53,38 +62,80 @@ set(objc_SRCS
 	objc-references.mm
 	objc-runtime.mm
 	objc-runtime-new.mm
-	objc-runtime-old.mm
 	objc-sel.mm
-	objc-sel-old.mm
-	objc-sel-set.mm
 	objc-sync.mm
 	objc-typeencoding.mm
 	objc-weak.mm
 	objc-zalloc.mm
 	Object.mm
 	Protocol.mm
-	objc-blocktramps-arm.S
-	objc-blocktramps-arm64.S
-	objc-blocktramps-i386.S
-	objc-blocktramps-x86_64.S
 	objc-sel-table.S
-	Messengers.subproj/objc-msg-arm.S
-	Messengers.subproj/objc-msg-arm64.S
-	Messengers.subproj/objc-retain-release-helpers-arm64.S
+)
+
+set(objc_legacy_SRCS ${objc_common_SRCS}
+	objc-cache-old.mm
+	objc-class-old.mm
+	objc-file-old.mm
+	objc-runtime-old.mm
+	objc-sel-old.mm
+	objc-sel-set.mm
+	objc-blocktramps-i386.S
 	Messengers.subproj/objc-msg-i386.S
+)
+list(TRANSFORM objc_legacy_SRCS PREPEND ${objc_legacy_dir}/)
+
+set(objc_64_SRCS ${objc_common_SRCS}
+	objc-magicsel.m
+	objc-blocktramps-arm64.S
+	objc-blocktramps-x86_64.S
+	retain-release-helpers-arm64.S
+	Messengers.subproj/objc-msg-arm64.S
 	Messengers.subproj/objc-msg-x86_64.S
 )
+
+set(objc_OBJECTS "")
+
+darling_archs(objc_archs_32 32BIT_ONLY)
+if (objc_archs_32)
+	add_darling_object_library(objc_legacy_obj 32BIT_ONLY ${objc_legacy_SRCS})
+	target_include_directories(objc_legacy_obj BEFORE PRIVATE ${objc_legacy_include})
+	target_include_directories(objc_legacy_obj PRIVATE ${objc_legacy_dir})
+	target_compile_options(objc_legacy_obj PRIVATE $<$<COMPILE_LANGUAGE:CXX,OBJCXX>:-std=gnu++14>)
+	list(APPEND objc_OBJECTS $<TARGET_OBJECTS:objc_legacy_obj>)
+endif ()
+
+darling_archs(objc_archs_64 64BIT_ONLY)
+if (objc_archs_64)
+	add_darling_object_library(objc_64_obj 64BIT_ONLY ${objc_64_SRCS})
+	target_include_directories(objc_64_obj PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+	# as objc.xcodeproj
+	target_compile_options(objc_64_obj PRIVATE
+		$<$<COMPILE_LANGUAGE:CXX,OBJCXX>:-std=gnu++20>
+		-fno-objc-convert-messages-to-runtime-calls)
+	# the superproject's option, from darling-dyld: dyld4 (dyld-1378) instead of dyld 852.2
+	if (DARLING_DYLD4)
+		target_compile_definitions(objc_64_obj PRIVATE DARLING_DYLD4)
+	endif ()
+	list(APPEND objc_OBJECTS $<TARGET_OBJECTS:objc_64_obj>)
+endif ()
+
+# Each slice's link gets the objects of the other runtime too, which it skips
+set(objc_LINK_FLAGS "")
+if (objc_archs_32 AND objc_archs_64)
+	set(objc_LINK_FLAGS "-Wl,-no_arch_warnings")
+endif ()
 
 set(DYLIB_INSTALL_NAME "/usr/lib/libobjc.A.dylib")
 set(DYLIB_COMPAT_VERSION "1.0.0")
 set(DYLIB_CURRENT_VERSION "228.0.0")
 # The ppc slice (opt-in, see cmake/darling_ppc.cmake) uses the legacy (not __OBJC2__) runtime, as the i386 slice does
-set(objc_ppc_SRCS ${objc_SRCS})
+set(objc_ppc_SRCS ${objc_legacy_SRCS})
 list(FILTER objc_ppc_SRCS EXCLUDE REGEX "\\.S$")
-list(APPEND objc_ppc_SRCS Messengers.subproj/objc-msg-ppc.s)
+list(APPEND objc_ppc_SRCS ${objc_legacy_dir}/Messengers.subproj/objc-msg-ppc.s)
 
 add_circular(objc FAT PPC PPC_STRICT
 	PPC_SOURCES ${objc_ppc_SRCS}
+	PPC_INCLUDE_DIRECTORIES ${objc_legacy_include} ${objc_legacy_dir}
 	# as in the other slices (CMAKE_C_FLAGS above): the runtime tests for nil with member functions called on it
 	# (objc_object::isTaggedPointerOrNil() is `!this` without tagged pointers), which the compiler must not drop
 	PPC_OPTIONS -fno-delete-null-pointer-checks
@@ -95,8 +146,9 @@ add_circular(objc FAT PPC PPC_STRICT
 	# slices do through libc++)
 	PPC_SIBLINGS system system_kernel system_c system_malloc system_pthread platform system_dyld compiler_rt keymgr macho unwind
 		system_blocks system_m
-	SOURCES ${objc_SRCS}
-	SIBLINGS system_c system_malloc system_dyld system_blocks unwind system_m macho platform system_kernel system_pthread compiler_rt libdispatch_shared
+	OBJECTS ${objc_OBJECTS}
+	LINK_FLAGS "${objc_LINK_FLAGS}"
+	SIBLINGS system_c system_malloc system_dyld system_blocks unwind system_m macho platform system_kernel system_pthread compiler_rt libdispatch_shared system_darwin
 	DEPENDENCIES cxx cxxabi
 )
 target_link_options(objc PRIVATE
@@ -104,8 +156,8 @@ target_link_options(objc PRIVATE
 	"-Wl,-interposable_list,${CMAKE_CURRENT_SOURCE_DIR}/../interposable.txt"
 
 	# not listed anywhere in Apple's project, and there's no `__mod_init_func` or `__objc_init_func` sections in the `libobjc` bundled with macOS,
-	# but it's necessary for libobjc to initialize it's own C++ globals before the runtime is initialized
-	# (i'm guessing they renamed the section so that the functions in it wouldn't get called twice: once by libobjc and once by dyld)
+	# but it's necessary for libobjc to initialize it's own C++ globals before the runtime is initialized.
+	# dyld goes by the section type, so it still runs them again later; builds with optimization have none in the 64-bit slices.
 	-Wl,-rename_section,__DATA,__mod_init_func,__DATA,__objc_init_func
 
 	"-Wl,-unexported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/../unexported_symbols"

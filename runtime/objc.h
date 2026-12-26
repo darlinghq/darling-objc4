@@ -28,7 +28,7 @@
 #ifndef _OBJC_OBJC_H_
 #define _OBJC_OBJC_H_
 
-#include <sys/types.h>      // for __DARWIN_NULL
+#include <stdlib.h>
 #include <Availability.h>
 #include <objc/objc-api.h>
 #include <stdbool.h>
@@ -44,6 +44,13 @@ struct objc_object {
 
 /// A pointer to an instance of a class.
 typedef struct objc_object *id;
+#endif
+
+/// An opaque type that represents an Objective-C protocol.
+#ifdef __OBJC__
+@class Protocol;
+#else
+typedef struct objc_object Protocol;
 #endif
 
 /// An opaque type that represents a method selector.
@@ -127,6 +134,8 @@ typedef id _Nullable (*IMP)(id _Nonnull, SEL _Nonnull, ...);
 # endif
 #endif
 
+/// Forward declaration for zone support
+typedef struct _malloc_zone_t *objc_zone_t;
 
 /** 
  * Returns the name of the method specified by a given selector.
@@ -231,8 +240,7 @@ OBJC_EXPORT objc_objectptr_t _Nullable objc_unretainedPointer(id _Nullable obj)
 #endif
     ;
 
-
-#if !__OBJC2__
+#if !__OBJC2__  &&  !__LP64__
 
 // The following declarations are provided here for source compatibility.
 

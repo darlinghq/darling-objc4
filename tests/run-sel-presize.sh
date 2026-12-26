@@ -19,7 +19,9 @@ cat > "$out/hdr/objc-private.h" <<'EOF'
 #include <cstdint>
 #include <cstring>
 #include <cstdlib>
+#include <new>
 typedef const char *SEL;
+typedef struct objc_class *Class;
 typedef signed char BOOL;
 #define YES ((BOOL)1)
 #define NO  ((BOOL)0)
@@ -31,7 +33,9 @@ typedef signed char BOOL;
 #define fastpath(x) __builtin_expect(!!(x), 1)
 #define slowpath(x) __builtin_expect(!!(x), 0)
 #define malloc_size(p) ((size_t)0)
+#define ptrauth_densemap_buckets
 extern SEL sel_registerNameNoLock(const char *str, bool copy);
+extern SEL _sel_searchBuiltins(const char *str);
 template <typename T> struct DisguisedPtr {
     uintptr_t value;
     DisguisedPtr(T *p = nullptr) : value(~reinterpret_cast<uintptr_t>(p)) {}
@@ -53,9 +57,12 @@ static inline uint32_t ptr_hash(uintptr_t x) {
     return (uint32_t)(x ^ (x >> 4) ^ (x >> 11));
 }
 struct MockLock {
-    void assertLocked();
-    void assertUnlocked();
+    MockLock &get() { return *this; }
 };
+namespace lockdebug {
+    void assert_locked(MockLock *);
+    void assert_unlocked(MockLock *);
+}
 struct MockLocker {
     bool locked;
     MockLocker(MockLock &m, bool lockIt = true);
@@ -73,9 +80,13 @@ extern void _objc_inform(const char *fmt, ...);
 extern void _objc_fatal(const char *fmt, ...) __attribute__((noreturn));
 extern char *strdupIfMutable(const char *s);
 inline void _objc_fatal(const char *, ...) { std::abort(); }
+// operator new, so that the test counts the allocations
+inline void *alloc_overflow(size_t n, size_t m) { return ::operator new(n * m); }
 EOF
 
-for h in DenseMapExtras.h llvm-DenseMap.h llvm-DenseSet.h llvm-DenseMapInfo.h llvm-type_traits.h llvm-MathExtras.h llvm-AlignOf.h; do
+: > "$out/hdr/objc-config.h"
+
+for h in DenseMapExtras.h InitWrappers.h llvm-DenseMap.h llvm-DenseSet.h llvm-DenseMapInfo.h llvm-type_traits.h llvm-MathExtras.h llvm-AlignOf.h; do
     cp "$repo/runtime/$h" "$out/hdr/$h"
 done
 
@@ -107,7 +118,8 @@ if [ "${CHECK_BASELINE:-1}" = "1" ]; then
     if [ -n "${BASELINE_SEL_MM:-}" ]; then
         cp "$BASELINE_SEL_MM" "$base_src"
     else
-        git -C "$repo" show origin/master:runtime/objc-sel.mm > "$base_src"
+        # the last 951.7 version without the reserve
+        git -C "$repo" show e75e1b71d535d3f6327f9a18d0dd1c0486eea7d4:runtime/objc-sel.mm > "$base_src"
     fi
     echo "=== baseline red check (expected FAIL on zero grows) ==="
     set +e

@@ -28,7 +28,7 @@
 #ifndef _OBJC_PROTOCOL_H_
 #define _OBJC_PROTOCOL_H_
 
-#if !__OBJC__
+#if !__OBJC__  ||  (__has_feature(modules)  &&  __OBJC2__)
 
 // typedef Protocol is here:
 #include <objc/runtime.h>
@@ -44,7 +44,6 @@
 OBJC_AVAILABLE(10.0, 2.0, 9.0, 1.0, 2.0)
 @interface Protocol : NSObject
 @end
-
 
 #else
 
@@ -90,6 +89,7 @@ OBJC_AVAILABLE(10.0, 2.0, 9.0, 1.0, 2.0)
 ;
 
 @end
+
 
 #endif
 

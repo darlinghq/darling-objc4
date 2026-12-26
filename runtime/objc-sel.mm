@@ -21,42 +21,12 @@
  * @APPLE_LICENSE_HEADER_END@
  */
 
-#if __OBJC2__
-
 #include "objc-private.h"
 #include "DenseMapExtras.h"
 
 static objc::ExplicitInitDenseSet<const char *> namedSelectors;
 /* Cap single allocation at 4M entries (8M buckets = 64 MiB on 64-bit, 32 MiB on 32-bit). */
 static constexpr size_t MaxSelReserve = 1u << 22;
-static SEL search_builtins(const char *key);
-
-#if defined(DARLING)
-// Written once by sel_init, under the runtime lock and before any class is
-// realized, then only read; same discipline as `opt` and `preoptimized`.
-static uintptr_t cachedRelativeMethodBase;
-
-uintptr_t sharedCacheRelativeMethodBase()
-{
-    return cachedRelativeMethodBase;
-}
-
-static void initSharedCacheRelativeMethodBase()
-{
-#if SUPPORT_PREOPT
-    // Modern caches encode small-method selector offsets from this selector.
-    // Its absence identifies older caches whose offsets remain field-relative.
-    cachedRelativeMethodBase = (uintptr_t)_dyld_get_objc_selector("\xF0\x9F\xA4\xAF");
-
-    size_t cacheLength;
-    if (PrintPreopt && !cachedRelativeMethodBase && _dyld_get_shared_cache_range(&cacheLength)) {
-        _objc_inform("PREOPTIMIZATION: shared cache is mapped but has no small-method "
-                     "selector base; small-method selectors decode "
-                     "field-relative");
-    }
-#endif
-}
-#endif
 
 
 /***********************************************************************
@@ -69,10 +39,6 @@ void sel_init(size_t selrefCount)
     if (PrintPreopt) {
         _objc_inform("PREOPTIMIZATION: using dyld selector opt");
     }
-#endif
-
-#if defined(DARLING)
-    initSharedCacheRelativeMethodBase();
 #endif
 
     size_t clamped = selrefCount > MaxSelReserve ? MaxSelReserve : selrefCount;
@@ -89,7 +55,7 @@ void sel_init(size_t selrefCount)
 
 void sel_reserveNoLock(size_t expectedAdditional)
 {
-    selLock.assertLocked();
+    lockdebug::assert_locked(&selLock.get());
     if (expectedAdditional == 0) return;
 
     size_t current = namedSelectors.get().size();
@@ -105,8 +71,8 @@ void sel_reserveNoLock(size_t expectedAdditional)
 
 static SEL sel_alloc(const char *name, bool copy)
 {
-    selLock.assertLocked();
-    return (SEL)(copy ? strdupIfMutable(name) : name);    
+    lockdebug::assert_locked(&selLock.get());
+    return (SEL)(copy ? strdupIfMutable(name) : name);
 }
 
 
@@ -120,7 +86,7 @@ const char *sel_getName(SEL sel)
 unsigned long sel_hash(SEL sel)
 {
     unsigned long selAddr = (unsigned long)sel;
-#if CONFIG_USE_PREOPT_CACHES
+#if SEL_HASH_SHIFT_XOR
     selAddr ^= (selAddr >> 7);
 #endif
     return selAddr;
@@ -133,7 +99,7 @@ BOOL sel_isMapped(SEL sel)
 
     const char *name = (const char *)(void *)sel;
 
-    if (sel == search_builtins(name)) return YES;
+    if (sel == _sel_searchBuiltins(name)) return YES;
 
     mutex_locker_t lock(selLock);
     auto it = namedSelectors.get().find(name);
@@ -141,7 +107,7 @@ BOOL sel_isMapped(SEL sel)
 }
 
 
-static SEL search_builtins(const char *name) 
+SEL _sel_searchBuiltins(const char *name)
 {
 #if SUPPORT_PREOPT
   if (SEL result = (SEL)_dyld_get_objc_selector(name))
@@ -155,12 +121,12 @@ static SEL __sel_registerName(const char *name, bool shouldLock, bool copy)
 {
     SEL result = 0;
 
-    if (shouldLock) selLock.assertUnlocked();
-    else selLock.assertLocked();
+    if (shouldLock) lockdebug::assert_unlocked(&selLock.get());
+    else            lockdebug::assert_locked(&selLock.get());
 
     if (!name) return (SEL)0;
 
-    result = search_builtins(name);
+    result = _sel_searchBuiltins(name);
     if (result) return result;
     
     conditional_mutex_locker_t lock(selLock, shouldLock);
@@ -190,11 +156,10 @@ SEL sel_getUid(const char *name) {
     return __sel_registerName(name, 2, 1);  // YES lock, YES copy
 }
 
-
 SEL sel_lookUpByName(const char *name) {
     if (!name) return (SEL)0;
 
-    SEL result = search_builtins(name);
+    SEL result = _sel_searchBuiltins(name);
     if (result) return result;
 
     mutex_locker_t lock(selLock);
@@ -209,6 +174,3 @@ BOOL sel_isEqual(SEL lhs, SEL rhs)
 {
     return bool(lhs == rhs);
 }
-
-
-#endif

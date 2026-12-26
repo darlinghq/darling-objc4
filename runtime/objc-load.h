@@ -32,6 +32,8 @@
 
 #include <mach-o/loader.h>
 
+#if !__OBJC2__  &&  !__LP64__
+
 /* dynamically loading Mach-O object files that contain Objective-C code */
 
 OBJC_EXPORT long objc_loadModules (
@@ -51,5 +53,7 @@ OBJC_EXPORT long objc_unloadModules(
 	void * _Nullable errorStream,				/* input (optional) */
 	void (* _Nullable unloadCallback)(Class _Nullable, Category _Nullable)		/* input (optional) */
 ) OBJC2_UNAVAILABLE;
+
+#endif
 
 #endif /* _OBJC_LOAD_H_ */
