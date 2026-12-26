@@ -28,6 +28,11 @@
 
 #include "objc-private.h"
 #include "objc-loadmethod.h"
+#if __ppc__
+#include "message.h"
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 #ifndef DARLING
 #include "objc-bp-assist.h"
 #endif
@@ -940,6 +945,55 @@ void _objc_atfork_child()
 * Called by libSystem BEFORE library initialization time
 **********************************************************************/
 
+#if __ppc__
+// Mac OS X 10.4/10.5 PowerPC binaries compiled with -fobjc-direct-dispatch call objc_msgSend via
+// `bla 0xfffeff00`. Map the fixed 16 KiB area _OBJC_PAGE_BASE_ADDRESS ([0xfffec000, 0xffff0000),
+// xnu osfmk/ppc/cpu_capabilities.h) without MAP_FIXED so an existing mapping (such as a main stack
+// on an older loader) is never overwritten, and emit a 4-instruction tail-call trampoline to
+// objc_msgSend using only scratch registers r12 and ctr.
+static void init_ppc_direct_dispatch(void)
+{
+    static constexpr uintptr_t kDirectDispatchPage = 0xfffec000U;
+    static constexpr size_t kDirectDispatchSize = 0x4000U;
+    static constexpr uintptr_t kDirectDispatchAddr = 0xfffeff00U;
+
+    long ps = sysconf(_SC_PAGESIZE);
+    if (ps <= 0 || (size_t)ps > kDirectDispatchSize || (kDirectDispatchSize % (size_t)ps) != 0) {
+        return;
+    }
+
+    void *mapped = mmap((void *)kDirectDispatchPage, kDirectDispatchSize,
+                        PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (mapped == MAP_FAILED) {
+        return;
+    }
+    if ((uintptr_t)mapped != kDirectDispatchPage) {
+        munmap(mapped, kDirectDispatchSize);
+        return;
+    }
+
+    const uint32_t target = (uint32_t)(uintptr_t)&objc_msgSend;
+    uint32_t *slot = (uint32_t *)kDirectDispatchAddr;
+    slot[0] = 0x3d800000U | (target >> 16);      // lis   r12, hi16(objc_msgSend)
+    slot[1] = 0x618c0000U | (target & 0xffffU);  // ori   r12, r12, lo16(objc_msgSend)
+    slot[2] = 0x7d8903a6U;                       // mtctr r12
+    slot[3] = 0x4e800420U;                       // bctr
+
+    __asm__ volatile(
+        "dcbst 0, %0\n\t"
+        "sync\n\t"
+        "icbi 0, %0\n\t"
+        "sync\n\t"
+        "isync\n\t"
+        : : "b"(slot) : "memory"
+    );
+
+    if (mprotect(mapped, kDirectDispatchSize, PROT_READ | PROT_EXEC) != 0) {
+        munmap(mapped, kDirectDispatchSize);
+    }
+}
+#endif
+
 void _objc_init(void)
 {
     static bool initialized = false;
@@ -956,6 +1010,9 @@ void _objc_init(void)
     cache_t::init();
 #endif
     _imp_implementationWithBlock_init();
+#if __ppc__
+    init_ppc_direct_dispatch();
+#endif
 
     _dyld_objc_notify_register(&map_images, load_images, unmap_image);
 
