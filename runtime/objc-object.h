@@ -73,13 +73,22 @@ objc_object::isClass()
 
 #if SUPPORT_TAGGED_POINTERS
 
+// The compiler takes `this` to be aligned, and removes a check for a tag in the low bit. Hide from it where the value
+// comes from.
+static ALWAYS_INLINE const void *
+possiblyTagged(const void *ptr)
+{
+    asm("" : "+r" (ptr));
+    return ptr;
+}
+
 inline Class
 objc_object::getIsa() 
 {
     if (fastpath(!isTaggedPointer())) return ISA();
 
     extern objc_class OBJC_CLASS_$___NSUnrecognizedTaggedPointer;
-    uintptr_t slot, ptr = (uintptr_t)this;
+    uintptr_t slot, ptr = (uintptr_t)possiblyTagged(this);
     Class cls;
 
     slot = (ptr >> _OBJC_TAG_SLOT_SHIFT) & _OBJC_TAG_SLOT_MASK;
@@ -100,13 +109,13 @@ objc_object::isaBits() const
 inline bool 
 objc_object::isTaggedPointer() 
 {
-    return _objc_isTaggedPointer(this);
+    return _objc_isTaggedPointer(possiblyTagged(this));
 }
 
 inline bool
 objc_object::isTaggedPointerOrNil()
 {
-    return _objc_isTaggedPointerOrNil(this);
+    return _objc_isTaggedPointerOrNil(possiblyTagged(this));
 }
 
 inline bool 
@@ -118,7 +127,7 @@ objc_object::isBasicTaggedPointer()
 inline bool 
 objc_object::isExtTaggedPointer() 
 {
-    uintptr_t ptr = _objc_decodeTaggedPointer(this);
+    uintptr_t ptr = _objc_decodeTaggedPointer(possiblyTagged(this));
     return (ptr & _OBJC_TAG_EXT_MASK) == _OBJC_TAG_EXT_MASK;
 }
 
