@@ -3551,8 +3551,10 @@ void _read_images(header_info **hList, uint32_t hCount, int totalClasses, int un
 
 # if TARGET_OS_OSX
         // Disable non-pointer isa if the app is too old
-        // (linked before OS X 10.11)
-        if (!dyld_program_sdk_at_least(dyld_platform_version_macOS_10_11)) {
+        // (linked before OS X 10.11). A Mac Catalyst program has no macOS
+        // version and is never too old: black-box observation on macOS 26.7.3.
+        if (dyld_get_active_platform() == PLATFORM_MACOS
+            && !dyld_program_sdk_at_least(dyld_platform_version_macOS_10_11)) {
             DisableNonpointerIsa = true;
             if (PrintRawIsa) {
                 _objc_inform("RAW ISA: disabling non-pointer isa because "
