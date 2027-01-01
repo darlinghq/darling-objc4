@@ -82,8 +82,14 @@ struct weak_entry_t {
     union {
         struct {
             weak_referrer_t *referrers;
+#ifdef __BIG_ENDIAN__
+            // Bit-fields start at the high bits here, and the field must be the low two
+            uintptr_t        num_refs : PTR_MINUS_2;
+            uintptr_t        out_of_line_ness : 2;
+#else
             uintptr_t        out_of_line_ness : 2;
             uintptr_t        num_refs : PTR_MINUS_2;
+#endif
             uintptr_t        mask;
             uintptr_t        max_hash_displacement;
         };
