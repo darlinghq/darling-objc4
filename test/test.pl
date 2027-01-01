@@ -5,6 +5,7 @@
 
 use strict;
 use File::Basename;
+use Time::HiRes;
 
 use Config;
 my $supportsParallelBuilds = $Config{useithreads};
@@ -56,13 +57,13 @@ options:
     LANGUAGE=c,c++,objective-c,objective-c++,swift
     MEM=mrc,arc
     GUARDMALLOC=0|1|before|after
+    SANITIZE=<empty>|<check>[,<check>...]  (enable sanitizers)
 
     BUILD=0|1      (build the tests?)
     RUN=0|1        (run the tests?)
     VERBOSE=0|1|2  (0=quieter  1=print commands executed  2=full test output)
     BATS=0|1       (build for and/or run in BATS?)
     BUILD_SHARED_CACHE=0|1  (build a dyld shared cache with the root and test against that)
-    DYLD=2|3       (test in dyld 2 or dyld 3 mode)
     PARALLELBUILDS=N  (number of parallel builds to run simultaneously)
     SHAREDCACHEDIR=/path/to/custom/shared/cache/directory
 
@@ -111,6 +112,7 @@ my %ALL_TESTS;
 # RUN=0|1
 # VERBOSE=0|1|2
 # BATS=0|1
+# RUNSCRIPT=/path/to/runscript
 
 # environment variables from the command line
 # DSTROOT
@@ -126,6 +128,7 @@ my $BUILD;
 my $RUN;
 my $VERBOSE;
 my $BATS;
+my $RUNSCRIPT;
 
 my $HOST;
 my $PORT;
@@ -134,6 +137,8 @@ my $DEVICE;
 my $PARALLELBUILDS;
 
 my $SHAREDCACHEDIR;
+
+my $SANITIZE;
 
 my @TESTLIBNAMES = ("libobjc.A.dylib", "libobjc-trampolines.dylib");
 my $TESTLIBDIR = "/usr/lib";
@@ -158,6 +163,12 @@ my $REMOTEBASE = "/AppleInternal/objctest";
 # BATS top-level directory.
 # This replaces $DSTROOT$BUILDDIR/ for BATS execution.
 my $BATSBASE = "/AppleInternal/CoreOS/tests/objc4";
+
+# The default conditions for a test. A test that doesn't specify a value for a
+# given key gets the value specified here, if there is one.
+my %defaultConditions = (
+    MEM => ["arc"],
+);
 
 
 my $crashcatch = <<'END';
@@ -233,16 +244,20 @@ my %extensions_for_language = (
     "any" => ["c", "m", "cc", "cp", "cpp", "cxx", "c++", "mm", "swift"], 
     );
 
-# map extension to languages
+# Map extension to languages. We only map to one language even though we support
+# more (e.g. building .m as both ObjC and ObjC++) since we don't want to build
+# lots of redundant tests. Tests which benefit from building as more than one
+# language can specify that directly with something like:
+# TEST_CONFIG LANGUAGE=objc,objc++.
 my %languages_for_extension = (
-    "c" => ["c", "objective-c", "c++", "objective-c++"], 
-    "m" => ["objective-c", "objective-c++"], 
+    "c" => ["c"],
+    "m" => ["objective-c"],
     "mm" => ["objective-c++"], 
-    "cc" => ["c++", "objective-c++"], 
-    "cp" => ["c++", "objective-c++"], 
-    "cpp" => ["c++", "objective-c++"], 
-    "cxx" => ["c++", "objective-c++"], 
-    "c++" => ["c++", "objective-c++"], 
+    "cc" => ["c++"],
+    "cp" => ["c++"],
+    "cpp" => ["c++"],
+    "cxx" => ["c++"],
+    "c++" => ["c++"],
     "swift" => ["swift"], 
     );
 
@@ -375,7 +390,7 @@ sub cplusplus {
 # Turn a C compiler name into a Swift compiler name
 sub swift {
     my ($c) = @_;
-    $c =~ s#[^/]*$#swift#;
+    $c =~ s#[^/]*$#swiftc#;
     return $c;
 }
 
@@ -466,6 +481,9 @@ sub check_output {
     # because it is distracting.
     filter_malloc(\@output);
 
+    # Also strip esctool output
+    filter_esctool(\@output);
+
     my @original_output = @output;
 
     # Run result-checking passes, reducing @output each time
@@ -473,9 +491,12 @@ sub check_output {
     my $bad = "";
     my $warn = "";
     my $runerror = $T{TEST_RUN_OUTPUT};
+    my $runoutputfilter = $T{TEST_RUN_OUTPUT_FILTER};
+    filter_run_output_filter(\@output, $runoutputfilter);
     filter_hax(\@output);
     filter_verbose(\@output);
     filter_simulator(\@output);
+    filter_class_ro_warnings(\@output);
     $warn = filter_warn(\@output);
     $bad |= filter_guardmalloc(\@output) if ($C{GUARDMALLOC});
     $bad |= filter_valgrind(\@output) if ($C{VALGRIND});
@@ -486,10 +507,15 @@ sub check_output {
     $bad = "(output not 'OK: $name')" if ($bad eq ""  &&  (scalar(@output) != 1  ||  $output[0] !~ /^OK: $name/));
     
     if ($bad ne "") {
+        my @badlines = split /\n/, $bad;
+        my $badfirst = shift(@badlines);
         colorprint  $red, "FAIL: /// test '$name' \\\\\\";
         colorprefix $red, @original_output;
         colorprint  $red, "FAIL: \\\\\\ test '$name' ///";
-        colorprint  $red, "FAIL: $name: $bad";
+        colorprint  $red, "FAIL: $name: $badfirst";
+        foreach (@badlines) {
+            colorprint $red, "FAIL: $_";
+        }
         $xit = 0;
     } 
     elsif ($warn ne "") {
@@ -517,7 +543,7 @@ sub filter_expected
 
     my $output = join("\n", @$outputref) . "\n";
     if ($output !~ /$runerror/) {
-	$bad = "(run output does not match TEST_RUN_OUTPUT)";
+	$bad = "run output does not match expected. TEST_RUN_OUTPUT is:\n" . $runerror;
 	@$outputref = ("FAIL: $name");
     } else {
 	@$outputref = ("OK: $name");  # pacify later filter
@@ -591,6 +617,38 @@ sub filter_simulator
     }
 
     @$outputref = @new_output;
+}
+
+sub filter_class_ro_warnings
+{
+    my $outputref = shift;
+
+    my @new_output;
+    for my $line (@$outputref) {
+    	if ($line !~ /has un-signed class_ro_t pointers, but the main executable was compiled with class_ro_t pointer signing enabled/)
+        {
+	        push @new_output, $line;
+    	}
+    }
+
+    @$outputref = @new_output;
+}
+
+sub filter_run_output_filter
+{
+    my $outputref = shift;
+    my $runoutputfilter = shift;
+
+    if ($runoutputfilter) {
+        my @new_output;
+        for my $line (@$outputref) {
+            if ($line !~ /$runoutputfilter/) {
+                push @new_output, $line;
+            }
+        }
+
+        @$outputref = @new_output;
+    }
 }
 
 sub filter_hax
@@ -710,6 +768,23 @@ sub filter_guardmalloc
     return $bad;
 }
 
+sub filter_esctool
+{
+    my $outputref = shift;
+    my @new_output;
+    for my $line (@$outputref) {
+        # Ignore esctool output.
+        if ($line =~ /\* esctool info:/) {
+            next;
+        }
+
+        # not esctool output
+        push @new_output, $line;
+    }
+
+    @$outputref = @new_output;
+}
+
 # TEST_SOMETHING
 # text
 # text
@@ -765,6 +840,7 @@ sub gather_simple {
     # TEST_BUILD_OUTPUT expected build stdout/stderr
     # TEST_RUN_OUTPUT expected run stdout/stderr
     # TEST_ENTITLEMENTS path to entitlements file
+    # TEST_NO_MALLOC_SCRIBBLE disable MallocScribble
     open(my $in, "< $file") || die;
     my $contents = join "", <$in>;
     
@@ -776,9 +852,11 @@ sub gather_simple {
     my ($cflags) = ($contents =~ /\bTEST_CFLAGS\b(.*)$/m);
     my ($entitlements) = ($contents =~ /\bTEST_ENTITLEMENTS\b(.*)$/m);
     $entitlements =~ s/^\s+|\s+$//g;
+    my $disableMallocScribble = ($contents =~ /\bTEST_NO_MALLOC_SCRIBBLE\b(.*)$/m);
     my ($buildcmd) = extract_multiline("TEST_BUILD", $contents, $name);
     my ($builderror) = extract_multiple_multiline("TEST_BUILD_OUTPUT", $contents, $name);
     my ($runerror) = extract_multiple_multiline("TEST_RUN_OUTPUT", $contents, $name);
+    my ($runoutputfilter) = ($contents =~ /\bTEST_RUN_OUTPUT_FILTER\b(.*)$/m);
 
     return 0 if !$test_h && !$disabled && !$crashes && !defined($conditionstring)
                 && !defined($envstring) && !defined($cflags) && !defined($buildcmd)
@@ -789,6 +867,7 @@ sub gather_simple {
         return 0;
     }
 
+
     # check test conditions
 
     my $run = 1;
@@ -797,6 +876,8 @@ sub gather_simple {
         # implicit language restriction from file extension
         $conditions{LANGUAGE} = $languages_for_extension{$ext};
     }
+    # Merge the default conditions in.
+    %conditions = (%defaultConditions, %conditions);
     for my $condkey (keys %conditions) {
         my @condvalues = @{$conditions{$condkey}};
 
@@ -810,26 +891,39 @@ sub gather_simple {
         next if !defined($testvalue);
         # testvalue is the configuration being run now
         # condvalues are the allowed values for this test
-        
-        my $ok = 0;
+
+        my $ands = 1;
+        my $ors = 0;
+        my $hasAnds = 0;
+        my $hasOrs = 0;
         for my $condvalue (@condvalues) {
 
             # special case: objc and objc++
             if ($condkey eq "LANGUAGE") {
                 $condvalue = "objective-c" if $condvalue eq "objc";
                 $condvalue = "objective-c++" if $condvalue eq "objc++";
+                $condvalue = "!objective-c" if $condvalue eq "!objc";
+                $condvalue = "!objective-c++" if $condvalue eq "!objc++";
             }
 
-            $ok = 1  if ($testvalue eq $condvalue);
+            my ($negated) = ($condvalue =~ /!(.*)/);
+            if (defined $negated) {
+                $ands = 0 if ($testvalue eq $negated);
+                $hasAnds = 1;
+            } else {
+                $ors = 1 if ($testvalue eq $condvalue);
+                $hasOrs = 1;
 
-            # special case: CC and CXX allow substring matches
-            if ($condkey eq "CC"  ||  $condkey eq "CXX") {
-                $ok = 1  if ($testvalue =~ /$condvalue/);
+                # special case: CC and CXX allow substring matches
+                if ($condkey eq "CC"  ||  $condkey eq "CXX") {
+                    $ors = 1  if ($testvalue =~ /$condvalue/);
+                }
             }
 
-            last if $ok;
+            last if !$ands;
         }
 
+        my $ok = ($ors || !$hasOrs) && ($ands || !$hasAnds);
         if (!$ok) {
             my $plural = (@condvalues > 1) ? "one of: " : "";
             print "SKIP: $name    ($condkey=$testvalue, but test requires $plural", join(' ', @condvalues), ")\n";
@@ -837,17 +931,31 @@ sub gather_simple {
         }
     }
 
+    my $execdir = "$C{DSTDIR}/$name.build";
+
+    if ($HOST) {
+        # We are running remotely
+        $execdir = "$REMOTEBASE/" . basename($C{DSTDIR}) . "/$name.build";
+    }
+
+    my $dylibdir = $execdir;
+
+
     # save some results for build and run phases
     $$CREF{"TEST_$name"} = {
-        TEST_BUILD => $buildcmd, 
-        TEST_BUILD_OUTPUT => $builderror, 
-        TEST_CRASHES => $crashes, 
-        TEST_RUN_OUTPUT => $runerror, 
+        TEST_BUILD => $buildcmd,
+        TEST_BUILD_OUTPUT => $builderror,
+        TEST_CRASHES => $crashes,
+        TEST_RUN_OUTPUT => $runerror,
+        TEST_RUN_OUTPUT_FILTER => $runoutputfilter,
         TEST_CFLAGS => $cflags,
         TEST_ENV => $envstring,
         TEST_RUN => $run,
+        TEST_NO_MALLOC_SCRIBBLE => $disableMallocScribble,
         DSTDIR => "$C{DSTDIR}/$name.build",
         OBJDIR => "$C{OBJDIR}/$name.build",
+        EXECDIR => $execdir,
+        DYLIBDIR => $dylibdir,
         ENTITLEMENTS => $entitlements,
     };
 
@@ -889,6 +997,9 @@ sub append_bats_test {
 
 
 # Builds a simple test
+# Returns (ok, unexpectedBuildOutput). ok is true if the test built
+# successfully, false if not. unexpectedBuildOutput is a nonempty string if the
+# build produced unexpected output that should be considered a failure.
 sub build_simple {
     my %C = %{shift()};
     my $name = shift;
@@ -900,7 +1011,7 @@ sub build_simple {
         # so if this file exists now, that means another configuration already
         # did an equivalent build.
         print "note:	$name is already built at $dstdir, skipping the build\n" if $VERBOSE;
-        return 1;
+        return (1, "");
     }
 
     mkdir_verbose $dstdir;
@@ -910,12 +1021,13 @@ sub build_simple {
     my $file = "$DIR/$name.$ext";
 
     if ($T{TEST_CRASHES}) {
+
         `echo '$crashcatch' > $dstdir/crashcatch.c`;
         my $output = make("$C{COMPILE_C} -dynamiclib -o libcrashcatch.dylib -x c crashcatch.c", $dstdir);
         if ($?) {
             colorprint  $red, "FAIL: building crashcatch.c";
             colorprefix $red, $output;
-            return 0;
+            return (0, "");
         }
     }
 
@@ -935,12 +1047,16 @@ sub build_simple {
     # rdar://38710948
     $output =~ s/ld: warning: ignoring file [^\n]*libclang_rt\.bridgeos\.a[^\n]*\n//g;
     $output =~ s/ld: warning: building for iOS Simulator, but[^\n]*\n//g;
+    # ignore the Swift compiler being concerned about version mismatches in the SDK
+    $output =~ s/remark: compiled module was created by a different version of the compiler .*\n//g;
+
     # ignore compiler logging of CCC_OVERRIDE_OPTIONS effects
     if (defined $ENV{CCC_OVERRIDE_OPTIONS}) {
         $output =~ s/### (CCC_OVERRIDE_OPTIONS:|Adding argument|Deleting argument|Replacing) [^\n]*\n//g;
     }
 
     my $ok;
+    my $unexpectedBuildOutput = "";
     if (my $builderror = $T{TEST_BUILD_OUTPUT}) {
         # check for expected output and ignore $?
         if ($output =~ /$builderror/) {
@@ -954,11 +1070,12 @@ sub build_simple {
             colorprint  $yellow, "WARN: $name (build output does not match TEST_BUILD_OUTPUT; not fatal because CCC_OVERRIDE_OPTIONS is set)";
             $ok = 1;
         } else {
-            colorprint  $red, "FAIL: /// test '$name' \\\\\\";
-            colorprefix $red, $output;
-            colorprint  $red, "FAIL: \\\\\\ test '$name' ///";
-            colorprint  $red, "FAIL: $name (build output does not match TEST_BUILD_OUTPUT)";
-            $ok = 0;
+            colorprint  $yellow, "WARN: /// test '$name' \\\\\\";
+            colorprefix $yellow, $output;
+            colorprint  $yellow, "WARN: \\\\\\ test '$name' ///";
+            colorprint  $yellow, "WARN: $name (build output does not match TEST_BUILD_OUTPUT)";
+            $ok = 1;
+            $unexpectedBuildOutput = $output;
         }
     } elsif ($?) {
         colorprint  $red, "FAIL: /// test '$name' \\\\\\";
@@ -967,11 +1084,23 @@ sub build_simple {
         colorprint  $red, "FAIL: $name (build failed)";
         $ok = 0;
     } elsif ($output ne "") {
-        colorprint  $red, "FAIL: /// test '$name' \\\\\\";
-        colorprefix $red, $output;
-        colorprint  $red, "FAIL: \\\\\\ test '$name' ///";
-        colorprint  $red, "FAIL: $name (unexpected build output)";
-        $ok = 0;
+        # Fail right away if we're also running tests, since the pseudo-test
+        # that checks unexpected build output at the end only runs in run-only
+        # mode.
+        if ($RUN) {
+            colorprint  $red, "FAIL: /// test '$name' \\\\\\";
+            colorprefix $red, $output;
+            colorprint  $red, "FAIL: \\\\\\ test '$name' ///";
+            colorprint  $red, "FAIL: $name (unexpected build output)";
+            $ok = 0;
+        } else {
+            colorprint  $yellow, "WARN: /// test '$name' \\\\\\";
+            colorprefix $yellow, $output;
+            colorprint  $yellow, "WARN: \\\\\\ test '$name' ///";
+            colorprint  $yellow, "WARN: $name (unexpected build output)";
+            $ok = 1;
+        }
+        $unexpectedBuildOutput = $output;
     } else {
         $ok = 1;
     }
@@ -983,20 +1112,24 @@ sub build_simple {
                 # fixme use SYMROOT?
                 make("xcrun dsymutil $file", $dstdir);
             }
-            if ($C{OS} eq "macosx"  ||  $C{OS} =~ /simulator/) {
-                # setting any entitlements disables dyld environment variables
-            } else {
-                # get-task-allow entitlement is required
-                # to enable dyld environment variables
-                if (!$T{ENTITLEMENTS}) {
-                    $T{ENTITLEMENTS} = "get_task_allow_entitlement.plist";
+
+            if (!$T{ENTITLEMENTS}) {
+                if ($C{OS} eq "macosx"  ||  $C{OS} =~ /simulator/) {
+                    $T{ENTITLEMENTS} = "default-entitlements-macos.plist";
+                } else {
+                    $T{ENTITLEMENTS} = "default-entitlements-ios.plist";
                 }
-                my $output = make("xcrun codesign -s - --entitlements $DIR/$T{ENTITLEMENTS} $file", $dstdir);
-                if ($?) {
-                    colorprint  $red, "FAIL: codesign $file";
-                    colorprefix $red, $output;
-                    return 0;
-                }
+            }
+
+            my $entitlements_args =
+                $file =~ /\.exe\z/
+                ? "--entitlements $DIR/$T{ENTITLEMENTS}"
+                : "";
+            my $output = make("xcrun codesign -s - $entitlements_args $file", $dstdir);
+            if ($?) {
+                colorprint  $red, "FAIL: codesign $file";
+                colorprefix $red, $output;
+                return (0, "");
             }
         }
     }
@@ -1007,7 +1140,7 @@ sub build_simple {
         make("touch build-succeeded", $dstdir);
     }
 
-    return $ok;
+    return ($ok, $unexpectedBuildOutput);
 }
 
 # Run a simple test (testname.exe, with error checking of stdout and stderr)
@@ -1030,14 +1163,8 @@ sub run_simple {
         $env .= " OBJC_DEBUG_DONT_CRASH=YES";
     }
 
-    if ($C{DYLD} eq "2") {
-        $env .= " DYLD_USE_CLOSURES=0";
-    }
-    elsif ($C{DYLD} eq "3") {
-        $env .= " DYLD_USE_CLOSURES=1";
-    }
-    else {
-        die "unknown DYLD setting $C{DYLD}";
+    if (not $T{TEST_NO_MALLOC_SCRIBBLE}) {
+        $env .= " MallocScribble=1";
     }
 
     if ($SHAREDCACHEDIR) {
@@ -1046,10 +1173,10 @@ sub run_simple {
 
     my $output;
 
-    if ($C{ARCH} =~ /^arm/ && `uname -p` !~ /^arm/) {
+    if ($HOST) {
         # run on iOS or watchos or tvos device
         # fixme device selection and verification
-        my $remotedir = "$REMOTEBASE/" . basename($C{DSTDIR}) . "/$name.build";
+        my $remotedir = $T{EXECDIR};
 
         # Add test dir and libobjc's dir to DYLD_LIBRARY_PATH.
         # Insert libcrashcatch.dylib if necessary.
@@ -1059,7 +1186,15 @@ sub run_simple {
             $env .= " DYLD_INSERT_LIBRARIES=$remotedir/libcrashcatch.dylib";
         }
 
-        my $cmd = "ssh $PORT $HOST 'cd $remotedir && env $env ./$name.exe'";
+        my $cmd = "cd $remotedir";
+        if ($C{OS} eq "macosx") {
+            # Bless the executable for full privileges on macOS. Other OSes
+            # don't have root_util and don't need bless.
+            $cmd .= " && /usr/local/bin/root_util bless $name.exe";
+        }
+        $cmd .= " && env $env ./$name.exe";
+
+        $cmd = "ssh -o LogLevel=quiet $PORT $HOST '$cmd'";
         $output = make("$cmd");
     }
     elsif ($C{OS} =~ /simulator/) {
@@ -1090,8 +1225,11 @@ sub run_simple {
         if ($T{TEST_CRASHES}) {
             $env .= " DYLD_INSERT_LIBRARIES=$testdir/libcrashcatch.dylib";
         }
+        $env .= " LIBOBJC=$C{TESTLIB}";
 
-        $output = make("sh -c '$env ./$name.exe'");
+        my $runscript = $RUNSCRIPT;
+
+        $output = make("$runscript $env ./$name.exe");
     }
 
     return check_output(\%C, $name, split("\n", $output));
@@ -1112,6 +1250,22 @@ sub find_compiler {
     chomp $result;
     $compiler_memo{$key} = $result;
     return $result;
+}
+
+my %resource_dir_memo;
+sub find_resource_dir {
+    my ($cc, $toolchain) = @_;
+
+    # memoize
+    my $key = $cc . ':' . $toolchain;
+    my $result = $resource_dir_memo{$key};
+    return $result if defined $result;
+
+    $result = make("xcrun -toolchain $toolchain $cc --print-resource-dir 2>/dev/null");
+
+    chomp $result;
+    $resource_dir_memo{$key} = $result;
+    return $result
 }
 
 sub dirContainsAllTestLibs {
@@ -1147,6 +1301,41 @@ sub buildSharedCache {
     make("update_dyld_shared_cache -verbose -cache_dir $BUILDDIR -overlay $C{TESTLIBDIR}/../..");
 }
 
+my $platform_family_fallbacks;
+sub platform_family_fallbacks {
+    if ($platform_family_fallbacks)  {
+        return $platform_family_fallbacks;
+    }
+
+    foreach (getsdks()) {
+        my $sdk = $_;
+        if ( $sdk !~ /internal$/ ) {
+            next;
+        }
+
+        my $sdksettingspath = getsdkpath($_) . "/SDKSettings.plist";
+        if (! -e "$sdksettingspath") {
+            next;
+        }
+
+        my $output = `plutil -convert json -o - "$sdksettingspath"`;
+        if ($? != 0) {
+            next;
+        }
+
+        my $sdksettings = JSON::PP->new->utf8->decode($output);
+        foreach my $key (keys %{ $sdksettings->{SupportedTargets} }) {
+            my $target = $sdksettings->{SupportedTargets}{$key};
+            my $fallback = $target->{PlatformFamilyFallbackName};
+            if ($fallback) {
+                $platform_family_fallbacks->{$key} = $fallback;
+            }
+        }
+    }
+
+    return $platform_family_fallbacks;
+}
+
 sub make_one_config {
     my $configref = shift;
     my $root = shift;
@@ -1156,6 +1345,11 @@ sub make_one_config {
     $C{LANGUAGE} = "objective-c"  if $C{LANGUAGE} eq "objc";
     $C{LANGUAGE} = "objective-c++"  if $C{LANGUAGE} eq "objc++";
     
+    # Swift does not support MRC.
+    if ($C{LANGUAGE} eq "swift" && $C{MEM} eq "mrc") {
+        return 0;
+    }
+
     # Interpret OS version string from command line.
     my ($sdk_arg, $deployment_arg, $run_arg, undef) = split('-', $C{OSVERSION});
     delete $C{OSVERSION};
@@ -1171,10 +1365,31 @@ sub make_one_config {
         "watchsimulator" => "watchsimulator", "watchossimulator" => "watchsimulator",
         "appletvos" => "appletvos", "tvos" => "appletvos",
         "appletvsimulator" => "appletvsimulator", "tvsimulator" => "appletvsimulator",
+        "visionos" => "xros",
+        "xros" => "xros",
+        "visionsimulator" => "xrsimulator",
+        "xrsimulator" => "xrsimulator",
         "bridgeos" => "bridgeos",
         );
 
-    $C{OS} = $allowed_os_args{$os_arg} || die "unknown OS '$os_arg' (expected " . join(', ', sort keys %allowed_os_args) . ")\n";
+    # attempt to fallback to SDK target info if the platform is not recognized
+    my $didUseOSFallback = 0;
+    if (!($C{OS} = $allowed_os_args{$os_arg})) {
+        print "unknown OS $os_arg, looking for platform family fallbacks...\n";
+        my $fallbacks = platform_family_fallbacks();
+        if ($fallbacks->{$os_arg}) {
+            print "found valid fallback for OS $os_arg: $fallbacks->{$os_arg}\n";
+            $C{OS} = $os_arg;
+            $didUseOSFallback = 1;
+        } elsif ($BATS) {
+            # If we're running in BATS, accept the OS even if we don't recognize it.
+            $C{OS} = $os_arg;
+        }
+    }
+
+    if (!$C{OS}) {
+        die "unknown OS '$os_arg' (expected " . join(', ', sort keys %allowed_os_args) . ")\n";
+    }
 
     # set the config name now, after massaging the language and OS versions, 
     # but before adding other settings
@@ -1199,6 +1414,10 @@ sub make_one_config {
         $C{TOOLCHAIN} = "bridgeos";
     } elsif ($C{OS} eq "macosx") {
         $C{TOOLCHAIN} = "osx";
+    }
+    elsif ($didUseOSFallback) {
+        #shaky, but works as long as things follow ${name}os / ${name}simulator
+        ($C{TOOLCHAIN} = $C{OS}) =~ s/simulator/os/;
     } else {
         colorprint $yellow, "WARN: don't know toolchain for OS $C{OS}";
         $C{TOOLCHAIN} = "default";
@@ -1246,6 +1465,7 @@ sub make_one_config {
         $C{DEPLOYMENT_TARGET} = "unknown_deployment_target";
         $C{SDK_PATH} = "/unknown/sdk";
     }
+
 
     # Set run target.
     $C{RUN_TARGET} = $run_arg;
@@ -1303,9 +1523,25 @@ sub make_one_config {
 
     if ($VERBOSE) {
         foreach my $testlib (@{$C{TESTLIBS}}) {
-            my @uuids = `/usr/bin/dwarfdump -u '$testlib'`;
-            while (my $uuid = shift @uuids) {
-                print "note: $uuid";
+            if (-e "$testlib") {
+                my @uuids = `/usr/bin/dwarfdump -u '$testlib'`;
+                while (my $uuid = shift @uuids) {
+                    print "note: $uuid";
+                }
+            } else {
+                my $found = 0;
+
+                if (-x "/usr/local/bin/dyld_shared_cache_util") {
+                    my @uuids = `/usr/local/bin/dyld_shared_cache_util -list -uuid | grep '$testlib'`;
+                    while (my $uuid = shift @uuids) {
+                        print "note: UUID: $uuid";
+                        $found = 1;
+                    }
+                }
+
+                if (!$found) {
+                    print "note: cannot find $testlib\n";
+                }
             }
         }
     }
@@ -1332,8 +1568,11 @@ sub make_one_config {
         # libarclite no longer available on i386
         # fixme need an archived copy for bincompat testing
         $C{FORCE_LOAD_ARCLITE} = "";
-    } elsif ($C{OS} eq "bridgeos") {
-        # no libarclite on bridgeOS
+    } elsif ($C{OS} eq "bridgeos" || $C{OS} =~ /simulator/) {
+        # no libarclite on bridgeOS or simulators
+        $C{FORCE_LOAD_ARCLITE} = "";
+    } elsif ($C{ARCH} eq "arm64e") {
+        # no libarclite for arm64e
         $C{FORCE_LOAD_ARCLITE} = "";
     } else {
         $C{FORCE_LOAD_ARCLITE} = "-Xlinker -force_load -Xlinker " . dirname($C{CC}) . "/../lib/arc/libarclite_$C{OS}.a";
@@ -1341,20 +1580,19 @@ sub make_one_config {
 
     # Populate cflags
 
-    my $cflags = "-I$DIR -W -Wall -Wno-objc-weak-compat -Wno-arc-bridge-casts-disallowed-in-nonarc -Wshorten-64-to-32 -Qunused-arguments -fno-caret-diagnostics -Os -arch $C{ARCH} ";
+    my $cflags = "-I$DIR -W -Wall -Wno-deprecated-volatile -Wno-undef-prefix -Wno-unknown-warning-option -Wno-objc-load-method -Wno-objc-weak-compat -Wno-arc-bridge-casts-disallowed-in-nonarc -Wno-missing-field-initializers -Wshorten-64-to-32 -Qunused-arguments -fno-caret-diagnostics -nostdlib -lSystem -Os -arch $C{ARCH} ";
     if (!$BATS) {
-        # save-temps so dsymutil works so debug info works.
-        # Disabled in BATS to save disk space.
-        # rdar://45656803 -save-temps causes bad -Wstdlibcxx-not-found warnings
-        $cflags .= "-g -save-temps -Wno-stdlibcxx-not-found";
+        # Debug info disabled in BATS to save disk space.
+        $cflags .= "-g ";
     }
     my $objcflags = "";
     my $swiftflags = "-g ";
-    
+    my $cxxflags = "-lc++";
+
     $cflags .= " -isysroot '$C{SDK_PATH}'";
     $cflags .= " '-Wl,-syslibroot,$C{SDK_PATH}'";
-    $swiftflags .= " -sdk '$C{SDK_PATH}'";
-    
+    $swiftflags .= " -sdk '$C{SDK_PATH}' -Xclang-linker -isysroot -Xclang-linker '$C{SDK_PATH}'";
+
     # Set deployment target cflags
     my $target = undef;
     die "No deployment target" if $C{DEPLOYMENT_TARGET} eq "";
@@ -1364,7 +1602,7 @@ sub make_one_config {
     }
     elsif ($C{OS} eq "iphonesimulator") {
         $cflags .= " -mios-simulator-version-min=$C{DEPLOYMENT_TARGET}";
-        $target = "$C{ARCH}-apple-ios$C{DEPLOYMENT_TARGET}";
+        $target = "$C{ARCH}-apple-ios$C{DEPLOYMENT_TARGET}-simulator";
     }
     elsif ($C{OS} eq "watchos") {
         $cflags .= " -mwatchos-version-min=$C{DEPLOYMENT_TARGET}";
@@ -1372,7 +1610,7 @@ sub make_one_config {
     }
     elsif ($C{OS} eq "watchsimulator") {
         $cflags .= " -mwatchos-simulator-version-min=$C{DEPLOYMENT_TARGET}";
-        $target = "$C{ARCH}-apple-watchos$C{DEPLOYMENT_TARGET}";
+        $target = "$C{ARCH}-apple-watchos$C{DEPLOYMENT_TARGET}-simulator";
     }
     elsif ($C{OS} eq "appletvos") {
         $cflags .= " -mtvos-version-min=$C{DEPLOYMENT_TARGET}";
@@ -1380,17 +1618,64 @@ sub make_one_config {
     }
     elsif ($C{OS} eq "appletvsimulator") {
         $cflags .= " -mtvos-simulator-version-min=$C{DEPLOYMENT_TARGET}";
-        $target = "$C{ARCH}-apple-tvos$C{DEPLOYMENT_TARGET}";
+        $target = "$C{ARCH}-apple-tvos$C{DEPLOYMENT_TARGET}-simulator";
+    }
+    elsif ($C{OS} eq "xros") {
+        $target = "$C{ARCH}-apple-xros$C{DEPLOYMENT_TARGET}";
+        $cflags .= " -target $target";
+    }
+    elsif ($C{OS} eq "xrsimulator") {
+        $target = "$C{ARCH}-apple-xros$C{DEPLOYMENT_TARGET}-simulator";
+        $cflags .= " -target $target";
     }
     elsif ($C{OS} eq "bridgeos") {
         $cflags .= " -mbridgeos-version-min=$C{DEPLOYMENT_TARGET}";
         $target = "$C{ARCH}-apple-bridgeos$C{DEPLOYMENT_TARGET}";
     }
-    else {
+    elsif ($didUseOSFallback) {
+        $target = "$C{ARCH}-apple-$C{OS}$C{DEPLOYMENT_TARGET}";
+        $cflags .= " -target $target";
+    } else {
         $cflags .= " -mmacosx-version-min=$C{DEPLOYMENT_TARGET}";
         $target = "$C{ARCH}-apple-macosx$C{DEPLOYMENT_TARGET}";
     }
     $swiftflags .= " -target $target";
+
+    if ($SANITIZE ne "") {
+        # Because we're using -nostdlib, we need to include this logic here;
+        # normally clang would do this for us, but I don't see an obvious way
+        # to get it to tell us what to add here.
+        my %clang_rt_names = (
+            "iphoneos" => "ios",
+            "iphonesimulator" => "iossim",
+            "macosx" => "osx",
+            "tvos" => "tvos",
+            "tvos-simulator" => "tvossim",
+            "watchos" => "watchos",
+            "watchsimulator" => "watchossim",
+            );
+        my %sanlibs = (
+            "address" => "asan",
+            "leak" => "lsan",
+            "thread" => "tsan",
+            "undefined" => "ubsan",
+            );
+
+        my $resource_dir = find_resource_dir($cc, $C{TOOLCHAIN});
+        my $osname = $clang_rt_names{$C{OS}};
+
+        my @sanitizers = split /,/, $SANITIZE;
+
+        $cflags .= " -fsanitize=$SANITIZE -rpath $resource_dir/lib/darwin";
+        $swiftflags .= " -sanitize=$SANITIZE";
+
+        foreach my $sanitizer (@sanitizers) {
+            my $lib = $sanlibs{$sanitizer};
+            next if (!defined $lib);
+
+            $cflags .= " $resource_dir/lib/darwin/libclang_rt.${lib}_${osname}_dynamic.dylib";
+        }
+    }
 
     $C{TESTINCLUDEDIR} = "$C{SDK_PATH}/usr/include";
     $C{TESTLOCALINCLUDEDIR} = "$C{SDK_PATH}/usr/local/include";
@@ -1408,10 +1693,10 @@ sub make_one_config {
         $cflags .= " -isystem '$C{TESTLOCALINCLUDEDIR}'";
     }
 
-    
+    $cflags .= " -DVERBOSE=$VERBOSE" if $VERBOSE;
+
     # Populate objcflags
-    
-    $objcflags .= " -lobjc";
+    $objcflags .= " -lobjc.A";
     if ($C{MEM} eq "arc") {
         $objcflags .= " -fobjc-arc";
     }
@@ -1421,9 +1706,9 @@ sub make_one_config {
     else {
         die "unrecognized MEM '$C{MEM}'\n";
     }
-    
+
     # Populate ENV_PREFIX
-    $C{ENV} = "LANG=C MallocScribble=1";
+    $C{ENV} = "LANG=C";
     $C{ENV} .= " VERBOSE=$VERBOSE"  if $VERBOSE;
     if ($root ne "") {
         die "no spaces allowed in root" if $C{TESTLIBDIR} =~ /\s+/;
@@ -1443,10 +1728,10 @@ sub make_one_config {
     # Populate compiler commands
     $C{XCRUN} = "env LANG=C /usr/bin/xcrun -toolchain '$C{TOOLCHAIN}'";
 
-    $C{COMPILE_C}   = "$C{XCRUN} '$C{CC}'  $cflags -x c -std=gnu99";
-    $C{COMPILE_CXX} = "$C{XCRUN} '$C{CXX}' $cflags -x c++ -std=gnu++17";
-    $C{COMPILE_M}   = "$C{XCRUN} '$C{CC}'  $cflags $objcflags -x objective-c -std=gnu99";
-    $C{COMPILE_MM}  = "$C{XCRUN} '$C{CXX}' $cflags $objcflags -x objective-c++ -std=gnu++17";
+    $C{COMPILE_C}   = "$C{XCRUN} '$C{CC}'  $cflags -x c -std=gnu17";
+    $C{COMPILE_CXX} = "$C{XCRUN} '$C{CXX}' $cflags $cxxflags -x c++ -std=gnu++20";
+    $C{COMPILE_M}   = "$C{XCRUN} '$C{CC}'  $cflags $objcflags -x objective-c -std=gnu17";
+    $C{COMPILE_MM}  = "$C{XCRUN} '$C{CXX}' $cflags $objcflags $cxxflags -x objective-c++ -std=gnu++20";
     $C{COMPILE_SWIFT} = "$C{XCRUN} '$C{SWIFT}' $swiftflags";
     
     $C{COMPILE} = $C{COMPILE_C}      if $C{LANGUAGE} eq "c";
@@ -1478,13 +1763,6 @@ sub make_one_config {
         return 0;
     }
 
-    # fixme 
-    if ($C{LANGUAGE} eq "swift"  &&  $C{ARCH} =~ /^arm/) {
-        print "note: skipping configuration $C{NAME}\n";
-        print "note:   because ARCH=$C{ARCH} does not support LANGUAGE=SWIFT\n";
-        return 0;
-    }
-
     # fixme unimplemented run targets
     if ($C{RUN_TARGET} ne "default" &&  $C{OS} !~ /simulator/) {
         colorprint $yellow, "WARN: skipping configuration $C{NAME}";
@@ -1492,6 +1770,8 @@ sub make_one_config {
     }
 
     %$configref = %C;
+
+    return 1;
 }    
 
 sub make_configs {
@@ -1528,7 +1808,7 @@ sub config_dir_name {
     my $name = "";
     for my $key (sort keys %config) {
         # Exclude settings that only influence the run, not the build.
-        next if $key eq "DYLD" || $key eq "GUARDMALLOC";
+        next if $key eq "GUARDMALLOC";
 
         $name .= '~'  if $name ne "";
         $name .= "$key=$config{$key}";
@@ -1543,7 +1823,7 @@ sub rsync_ios {
         return if $? == 0;
         colorprint $yellow, "WARN: RETRY\n"  if $VERBOSE;
     }
-    die "Couldn't rsync tests to device. Check: device is connected; tcprelay is running; device trusts your Mac; device is unlocked; filesystem is mounted r/w\n";
+    die "Couldn't rsync tests to host '$HOST'. Check: device is connected; tcprelay is running; device trusts your Mac; device is unlocked; filesystem is mounted r/w\n";
 }
 
 sub build_and_run_one_config {
@@ -1552,8 +1832,9 @@ sub build_and_run_one_config {
 
     # Build and run
     my $testcount = 0;
-    my $failcount = 0;
     my $skipconfig = 0;
+    my $allUnexpectedBuildOutput = "";
+    my %failedTests = ();
 
     my @gathertests;
     foreach my $test (@tests) {
@@ -1581,6 +1862,8 @@ sub build_and_run_one_config {
         @builttests = @gathertests;
         $testcount = scalar(@gathertests);
     } elsif ($PARALLELBUILDS > 1 && $supportsParallelBuilds) {
+        my $buildcount = scalar(@gathertests);
+        print "note: Building $buildcount tests in parallel.\n";
         my $workQueue = Thread::Queue->new();
         my $resultsQueue = Thread::Queue->new();
         my @threads = map {
@@ -1592,8 +1875,16 @@ sub build_and_run_one_config {
                     open STDOUT, '>>', \$output;
                     open STDERR, '>>', \$output;
             
-                    my $success = build_simple(\%C, $test);
-                    $resultsQueue->enqueue({ test => $test, success => $success, output => $output });
+                    my $start = Time::HiRes::time;
+                    my ($success, $unexpectedBuildOutput) = build_simple(\%C, $test);
+                    my $end = Time::HiRes::time;
+                    $resultsQueue->enqueue({
+                        test => $test,
+                        success => $success,
+                        output => $output,
+                        duration => $end - $start,
+                        unexpectedBuildOutput => $unexpectedBuildOutput
+                    });
                 }
             });
         } (1 .. $PARALLELBUILDS);
@@ -1615,12 +1906,23 @@ sub build_and_run_one_config {
             my $test = $result->{test};
             my $success = $result->{success};
             my $output = $result->{output};
+            my $duration = $result->{duration};
+            my $unexpectedBuildOutput = $result->{unexpectedBuildOutput};
+
+            if ($VERBOSE) {
+                print "$test: $duration seconds\n";
+            }
             
             print $output;
             if ($success) {
                 push @builttests, $test;
             } else {
-                $failcount++;
+                $failedTests{$test} = 1;
+            }
+
+            if ($unexpectedBuildOutput ne "") {
+                $allUnexpectedBuildOutput .= "test '$test': unexpected build output:";
+                $allUnexpectedBuildOutput .= "$unexpectedBuildOutput\n";
             }
         }
         foreach my $thread (@threads) {
@@ -1630,6 +1932,8 @@ sub build_and_run_one_config {
         if ($PARALLELBUILDS > 1) {
             print "WARNING: requested parallel builds, but this perl interpreter does not support threads. Falling back to sequential builds.\n";
         }
+        my $buildcount = scalar(@gathertests);
+        print "note: Building $buildcount tests.\n";
         foreach my $test (@gathertests) {
             if ($VERBOSE) {
                 print "\nBUILD $test\n";
@@ -1637,10 +1941,15 @@ sub build_and_run_one_config {
             
             if ($ALL_TESTS{$test}) {
                 $testcount++;
-                if (!build_simple(\%C, $test)) {
-                    $failcount++;
+                my ($ok, $unexpectedBuildOutput) = build_simple(\%C, $test);
+                if (!$ok) {
+                    $failedTests{$test} = 1;
                 } else {
                     push @builttests, $test;
+                    if ($unexpectedBuildOutput ne "") {
+                        $allUnexpectedBuildOutput .= "test '$test': unexpected build output:";
+                        $allUnexpectedBuildOutput .= "$unexpectedBuildOutput\n";
+                    }
                 }
             } else {
                 die "No test named '$test'\n";
@@ -1648,11 +1957,19 @@ sub build_and_run_one_config {
         }
     }
     
+    if ($allUnexpectedBuildOutput ne "") {
+        # Save the output to a file so that the unexpectedBuildOutput test can
+        # see it and fail.
+        open(my $fh, ">", "$DSTROOT$BUILDDIR/unexpected-build-output")
+            or die "Can't open $DSTROOT$BUILDDIR/unexpected-build-output: $!";
+        print $fh $allUnexpectedBuildOutput;
+    }
+
     if (!$RUN  ||  !scalar(@builttests)) {
         # nothing to do
     }
     else {
-        if ($HOST && $C{ARCH} =~ /^arm/ && `uname -p` !~ /^arm/) {
+        if ($HOST) {
             # upload timeout - longer for slow watch devices
             my $timeout = ($C{OS} =~ /watch/) ? 120 : 20;
             
@@ -1703,7 +2020,7 @@ sub build_and_run_one_config {
 
                 if ($ALL_TESTS{$test}) {
                     if (!run_simple(\%C, $test)) {
-                        $failcount++;
+                        $failedTests{$test} = 1;
                     }
                 } else {
                     die "No test named '$test'\n";
@@ -1712,22 +2029,29 @@ sub build_and_run_one_config {
         }
     }
     
-    return ($testcount, $failcount, $skipconfig);
+    return ($testcount, \%failedTests, $skipconfig);
 }
 
 
+# Return value if set by "$argname=value" on the command line
+# Return $default if not set.
+sub getunsplit {
+    my ($argname, $default) = @_;
+
+    foreach my $arg (@ARGV) {
+        my ($value) = ($arg =~ /^$argname=(.+)$/);
+        return $value if defined $value;
+    }
+
+    return $default;
+}
 
 # Return value if set by "$argname=value" on the command line
 # Return $default if not set.
 sub getargs {
     my ($argname, $default) = @_;
-
-    foreach my $arg (@ARGV) {
-        my ($value) = ($arg =~ /^$argname=(.+)$/);
-        return [split ',', $value] if defined $value;
-    }
-
-    return [split ',', $default];
+    my $value = getunsplit($argname, $default);
+    return [split ',', $value]
 }
 
 # Return 1 or 0 if set by "$argname=1" or "$argname=0" on the 
@@ -1770,20 +2094,21 @@ sub getint {
 }
 
 
-my $default_arch = "x86_64";
+my $default_arch = `machine`;
+chomp $default_arch;
 $args{ARCH} = getargs("ARCH", 0);
 $args{ARCH} = getargs("ARCHS", $default_arch)  if !@{$args{ARCH}}[0];
 
 $args{OSVERSION} = getargs("OS", "macosx-default-default");
 
 $args{MEM} = getargs("MEM", "mrc,arc");
-$args{LANGUAGE} = [ map { lc($_) } @{getargs("LANGUAGE", "c,objective-c,c++,objective-c++")} ];
+$args{LANGUAGE} = [ map { lc($_) } @{getargs("LANGUAGE", "c,objective-c,c++,objective-c++,swift")} ];
 
 $args{BUILD_SHARED_CACHE} = getargs("BUILD_SHARED_CACHE", 0);
 
-$args{DYLD} = getargs("DYLD", "2,3");
-
 $args{CC} = getargs("CC", "clang");
+
+$SANITIZE = getunsplit("SANITIZE", "");
 
 $HOST = getarg("HOST", 0);
 $PORT = getarg("PORT", "");
@@ -1792,7 +2117,7 @@ if ($PORT) {
 }
 $DEVICE = getarg("DEVICE", "booted");
 
-$PARALLELBUILDS = getarg("PARALLELBUILDS", `sysctl -n hw.ncpu`);
+$PARALLELBUILDS = getarg("PARALLELBUILDS", `sysctl -n hw.ncpu` * 2);
 
 $SHAREDCACHEDIR = getarg("SHAREDCACHEDIR", "");
 
@@ -1813,6 +2138,7 @@ $RUN = getbool("RUN", 1);
 $VERBOSE = getint("VERBOSE", 0);
 $BATS = getbool("BATS", 0);
 $BUILDDIR = getarg("BUILDDIR", $BATS ? $BATSBASE : $LOCALBASE);
+$RUNSCRIPT = getarg("RUNSCRIPT", "");
 
 my $root = getarg("ROOT", "");
 $root =~ s#/*$##;
@@ -1842,14 +2168,18 @@ my $testconfigs = @configs;
 my $failconfigs = 0;
 my $skipconfigs = 0;
 my $testcount = 0;
-my $failcount = 0;
+my %allFailedTests = ();
 for my $configref (@configs) {
     my $configname = $$configref{NAME};
     print "note: -----\n";
     print "note: \nnote: $configname\nnote: \n";
 
-    (my $t, my $f, my $skipconfig) = 
+    (my $t, my $failedTestsRef, my $skipconfig) =
         eval { build_and_run_one_config($configref, @tests); };
+    my %failedTests = ();
+    if ($failedTestsRef) {
+        %failedTests = %{$failedTestsRef};
+    }
     $skipconfigs += $skipconfig;
     if ($@) {
         chomp $@;
@@ -1857,13 +2187,18 @@ for my $configref (@configs) {
         colorprint $red, "FAIL: $@";
         $failconfigs++;
     } else {
-        my $color = ($f ? $red : "");
+        my $color = (%failedTests ? $red : "");
         print "note:\n";
         colorprint $color, "note: $configname\n";
-        colorprint $color, "note: $t tests, $f failures";
+        if (%failedTests) {
+            my $failedTestsString = join(", ", (sort keys %failedTests));
+            colorprint $color, "note: $t tests, failures: $failedTestsString";
+        } else {
+            colorprint $color, "note: $t tests, all passed";
+        }
         $testcount += $t;
-        $failcount += $f;
-        $failconfigs++ if ($f);
+        $failconfigs++ if (%failedTests);
+        %allFailedTests = (%allFailedTests, %failedTests);
     }
 }
 
@@ -1873,7 +2208,12 @@ print "note: -----\n";
 my $color = ($failconfigs ? $red : "");
 colorprint $color, "note: $testconfigs configurations, " . 
     "$failconfigs with failures, $skipconfigs skipped";
-colorprint $color, "note: $testcount tests, $failcount failures";
+if (%allFailedTests) {
+    my $failedTestsString = join(", ", (sort keys %allFailedTests));
+    colorprint $color, "note: $testcount tests, failures: $failedTestsString";
+} else {
+    colorprint $color, "note: $testcount tests, all passed";
+}
 
 $failed = ($failconfigs ? 1 : 0);
 
@@ -1887,9 +2227,11 @@ if ($BUILD && $BATS && !$failed) {
 
     # Write the BATS plist to disk.
     my $json = encode_json(\%bats_plist);
-    my $filename = "$DSTROOT$BATSBASE/objc4.plist";
+    my $dirname = "$DSTROOT$BATSBASE";
+    my $filename = "$dirname/objc4.plist";
     print "note: writing BATS config to $filename\n";
-    open(my $file, '>', $filename);
+    mkdir_verbose($dirname);
+    open(my $file, '>', $filename) or die "open: $!";
     print $file $json;
     close $file;
 }

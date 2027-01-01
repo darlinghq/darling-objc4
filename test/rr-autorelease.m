@@ -1,5 +1,5 @@
 // TEST_CFLAGS -framework Foundation
-// TEST_CONFIG MEM=mrc
+// TEST_CONFIG MEM=mrc 
 
 #include "test.h"
 

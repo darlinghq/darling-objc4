@@ -32,7 +32,7 @@
 #include <TargetConditionals.h>
 
 #if TARGET_OS_MAC
-#include <sys/types.h>
+#include <stdlib.h>
 #endif
 
 
@@ -52,10 +52,10 @@ typedef struct objc_category *Category;
 /// An opaque type that represents an Objective-C declared property.
 typedef struct objc_property *objc_property_t;
 
+#if !__OBJC2__  &&  !__LP64__
 struct objc_class {
     Class _Nonnull isa  OBJC_ISA_AVAILABILITY;
 
-#if !__OBJC2__
     Class _Nullable super_class                              OBJC2_UNAVAILABLE;
     const char * _Nonnull name                               OBJC2_UNAVAILABLE;
     long version                                             OBJC2_UNAVAILABLE;
@@ -65,17 +65,11 @@ struct objc_class {
     struct objc_method_list * _Nullable * _Nullable methodLists                    OBJC2_UNAVAILABLE;
     struct objc_cache * _Nonnull cache                       OBJC2_UNAVAILABLE;
     struct objc_protocol_list * _Nullable protocols          OBJC2_UNAVAILABLE;
-#endif
 
 } OBJC2_UNAVAILABLE;
 /* Use `Class` instead of `struct objc_class *` */
-
 #endif
 
-#ifdef __OBJC__
-@class Protocol;
-#else
-typedef struct objc_object Protocol;
 #endif
 
 /// Defines a method
@@ -90,6 +84,8 @@ typedef struct {
     const char * _Nonnull value;          /**< The value of the attribute (usually empty) */
 } objc_property_attribute_t;
 
+// Used by objc_func_loadImage
+struct mach_header;
 
 /* Functions */
 
@@ -277,13 +273,8 @@ object_getInstanceVariable(id _Nullable obj, const char * _Nonnull name,
  * @return The Class object for the named class, or \c nil
  *  if the class is not registered with the Objective-C runtime.
  * 
- * @note \c objc_getClass is different from \c objc_lookUpClass in that if the class
- *  is not registered, \c objc_getClass calls the class handler callback and then checks
- *  a second time to see whether the class is registered. \c objc_lookUpClass does 
- *  not call the class handler callback.
- * 
- * @warning Earlier implementations of this function (prior to OS X v10.0)
- *  terminate the program if the class does not exist.
+ * @note The implementation of \c objc_getClass is identical to the implementation
+ *  of \c objc_lookUpClass.
  */
 OBJC_EXPORT Class _Nullable
 objc_getClass(const char * _Nonnull name)
@@ -314,9 +305,8 @@ objc_getMetaClass(const char * _Nonnull name)
  * @return The Class object for the named class, or \c nil if the class
  *  is not registered with the Objective-C runtime.
  * 
- * @note \c objc_getClass is different from this function in that if the class is not
- *  registered, \c objc_getClass calls the class handler callback and then checks a second
- *  time to see whether the class is registered. This function does not call the class handler callback.
+ * @note The implementation of \c objc_lookUpClass is identical to the implementation
+ *  of \c objc_getClass.
  */
 OBJC_EXPORT Class _Nullable
 objc_lookUpClass(const char * _Nonnull name)
@@ -330,7 +320,6 @@ objc_lookUpClass(const char * _Nonnull name)
  * @return The Class object for the named class.
  * 
  * @note This function is the same as \c objc_getClass, but kills the process if the class is not found.
- * @note This function is used by ZeroLink, where failing to find a class would be a compile-time link error without ZeroLink.
  */
 OBJC_EXPORT Class _Nonnull
 objc_getRequiredClass(const char * _Nonnull name)
@@ -373,11 +362,10 @@ OBJC_EXPORT Class _Nonnull * _Nullable
 objc_copyClassList(unsigned int * _Nullable outCount)
     OBJC_AVAILABLE(10.7, 3.1, 9.0, 1.0, 2.0);
 
-
 /**
- * Calls a block for each class of an image that matches the given filters.
+ * Enumerates classes, filtering by image, name, protocol conformance and superclass.
  *
- * @param image The image to search. Can be NULL (search the caller's image),
+ * @param image The image to search.  Can be NULL (search the caller's image),
  *              OBJC_DYNAMIC_CLASSES (search dynamically registered classes),
  *              a handle returned by dlopen(3), or the Mach header of an image
  *              loaded into the current process.
@@ -386,8 +374,9 @@ objc_copyClassList(unsigned int * _Nullable outCount)
  *                     must conform.
  * @param subclassing If non-NULL, a class which the enumerated classes must
  *                    subclass.
- * @param block A block that is called for each matching class. Can abort
+ * @param block A block that is called for each matching class.  Can abort
  *              enumeration by setting *stop to YES.
+ *
  */
 #define OBJC_DYNAMIC_CLASSES ((const void *)-1)
 #ifdef __BLOCKS__
@@ -396,8 +385,11 @@ objc_enumerateClasses(const void * _Nullable image,
                       const char * _Nullable namePrefix,
                       Protocol * _Nullable conformingTo,
                       Class _Nullable subclassing,
-                      void (^ _Nonnull block)(Class _Nonnull aClass, BOOL * _Nonnull stop))
-    OBJC_AVAILABLE(13.0, 16.0, 16.0, 9.0, 7.0);
+                      void (^ _Nonnull block)(Class _Nonnull aClass, BOOL * _Nonnull stop)
+                      OBJC_NOESCAPE)
+    OBJC_AVAILABLE(13.0, 16.0, 16.0, 9.0, 7.0)
+    OBJC_REFINED_FOR_SWIFT
+    OBJC_NOT_TAIL_CALLED;
 #endif
 
 /* Working with Classes */
@@ -455,9 +447,7 @@ class_setSuperclass(Class _Nonnull cls, Class _Nonnull newSuper)
     __IOS_DEPRECATED(2.0, 2.0, "not recommended")
     __TVOS_DEPRECATED(9.0, 9.0, "not recommended")
     __WATCHOS_DEPRECATED(1.0, 1.0, "not recommended")
-#ifndef __APPLE_BLEACH_SDK__
     __BRIDGEOS_DEPRECATED(2.0, 2.0, "not recommended")
-#endif
 ;
 
 /** 
@@ -569,7 +559,7 @@ class_getInstanceMethod(Class _Nullable cls, SEL _Nonnull name)
  * 
  * @return A pointer to the \c Method data structure that corresponds to the implementation of the 
  *  selector specified by aSelector for the class specified by aClass, or NULL if the specified 
- *  class or its superclasses do not contain an instance method with the specified selector.
+ *  class or its superclasses do not contain a class method with the specified selector.
  *
  * @note Note that this function searches superclasses for implementations, 
  *  whereas \c class_copyMethodList does not.
@@ -1091,7 +1081,7 @@ method_getDescription(Method _Nonnull m)
  * Sets the implementation of a method.
  * 
  * @param m The method for which to set an implementation.
- * @param imp The implemention to set to this method.
+ * @param imp The implementation to set to this method.
  * 
  * @return The previous implementation of the method.
  */
@@ -1506,34 +1496,6 @@ objc_copyClassNamesForImage(const char * _Nonnull image,
 /* Working with Selectors */
 
 /** 
- * Returns the name of the method specified by a given selector.
- * 
- * @param sel A pointer of type \c SEL. Pass the selector whose name you wish to determine.
- * 
- * @return A C string indicating the name of the selector.
- */
-OBJC_EXPORT const char * _Nonnull
-sel_getName(SEL _Nonnull sel)
-    OBJC_AVAILABLE(10.0, 2.0, 9.0, 1.0, 2.0);
-
-
-/** 
- * Registers a method with the Objective-C runtime system, maps the method 
- * name to a selector, and returns the selector value.
- * 
- * @param str A pointer to a C string. Pass the name of the method you wish to register.
- * 
- * @return A pointer of type SEL specifying the selector for the named method.
- * 
- * @note You must register a method name with the Objective-C runtime system to obtain the
- *  method’s selector before you can add the method to a class definition. If the method name
- *  has already been registered, this function simply returns the selector.
- */
-OBJC_EXPORT SEL _Nonnull
-sel_registerName(const char * _Nonnull str)
-    OBJC_AVAILABLE(10.0, 2.0, 9.0, 1.0, 2.0);
-
-/** 
  * Returns a Boolean value that indicates whether two selectors are equal.
  * 
  * @param lhs The selector to compare with rhs.
@@ -1584,6 +1546,7 @@ OBJC_EXPORT void
 objc_setForwardHandler(void * _Nonnull fwd, void * _Nonnull fwd_stret) 
     OBJC_AVAILABLE(10.5, 2.0, 9.0, 1.0, 2.0);
 
+
 /** 
  * Creates a pointer to a function that will call the block
  * when the method is called.
@@ -1626,6 +1589,7 @@ OBJC_EXPORT BOOL
 imp_removeBlock(IMP _Nonnull anImp)
     OBJC_AVAILABLE(10.7, 4.3, 9.0, 1.0, 2.0);
 
+
 /** 
  * This loads the object referenced by a weak pointer and returns it, after
  * retaining and autoreleasing the object to ensure that it stays alive
@@ -1661,7 +1625,7 @@ objc_storeWeak(id _Nullable * _Nonnull location, id _Nullable obj)
  * These are options to objc_setAssociatedObject()
  */
 typedef OBJC_ENUM(uintptr_t, objc_AssociationPolicy) {
-    OBJC_ASSOCIATION_ASSIGN = 0,           /**< Specifies a weak reference to the associated object. */
+    OBJC_ASSOCIATION_ASSIGN = 0,           /**< Specifies an unsafe unretained reference to the associated object. */
     OBJC_ASSOCIATION_RETAIN_NONATOMIC = 1, /**< Specifies a strong reference to the associated object. 
                                             *   The association is not made atomically. */
     OBJC_ASSOCIATION_COPY_NONATOMIC = 3,   /**< Specifies that the associated object is copied. 
@@ -1798,7 +1762,6 @@ OBJC_EXPORT void objc_setHook_getClass(objc_hook_getClass _Nonnull newValue,
  *
  * @param header The newly loaded header.
  */
-struct mach_header;
 typedef void (*objc_func_loadImage)(const struct mach_header * _Nonnull header);
 
 /**
@@ -1873,42 +1836,68 @@ _objc_realizeClassFromSwift(Class _Nullable cls, void * _Nullable previously)
     OBJC_AVAILABLE(10.14.4, 12.2, 12.2, 5.2, 3.2);
 #endif
 
+// Type encoding characters
+#define _C_ID          '@'
+#define _C_CLASS       '#'
+#define _C_SEL         ':'
+#define _C_CHR         'c'
+#define _C_UCHR        'C'
+#define _C_SHT         's'
+#define _C_USHT        'S'
+#define _C_INT         'i'
+#define _C_UINT        'I'
+#define _C_LNG         'l'
+#define _C_ULNG        'L'
+#define _C_LNG_LNG     'q'
+#define _C_ULNG_LNG    'Q'
+#define _C_INT128      't'
+#define _C_UINT128     'T'
+#define _C_FLT         'f'
+#define _C_DBL         'd'
+#define _C_LNG_DBL     'D'
+#define _C_BFLD        'b'
+#define _C_BOOL        'B'
+#define _C_VOID        'v'
+#define _C_UNDEF       '?'
+#define _C_PTR         '^'
+#define _C_CHARPTR     '*'
+#define _C_ATOM        '%'
+#define _C_ARY_B       '['
+#define _C_ARY_E       ']'
+#define _C_UNION_B     '('
+#define _C_UNION_E     ')'
+#define _C_STRUCT_B    '{'
+#define _C_STRUCT_E    '}'
+#define _C_VECTOR      '!'
 
-#define _C_ID       '@'
-#define _C_CLASS    '#'
-#define _C_SEL      ':'
-#define _C_CHR      'c'
-#define _C_UCHR     'C'
-#define _C_SHT      's'
-#define _C_USHT     'S'
-#define _C_INT      'i'
-#define _C_UINT     'I'
-#define _C_LNG      'l'
-#define _C_ULNG     'L'
-#define _C_LNG_LNG  'q'
-#define _C_ULNG_LNG 'Q'
-#define _C_FLT      'f'
-#define _C_DBL      'd'
-#define _C_BFLD     'b'
-#define _C_BOOL     'B'
-#define _C_VOID     'v'
-#define _C_UNDEF    '?'
-#define _C_PTR      '^'
-#define _C_CHARPTR  '*'
-#define _C_ATOM     '%'
-#define _C_ARY_B    '['
-#define _C_ARY_E    ']'
-#define _C_UNION_B  '('
-#define _C_UNION_E  ')'
-#define _C_STRUCT_B '{'
-#define _C_STRUCT_E '}'
-#define _C_VECTOR   '!'
-#define _C_CONST    'r'
+// Modifiers
+#define _C_COMPLEX     'j'
+#define _C_ATOMIC      'A'
+#define _C_CONST       'r'
+#define _C_IN          'n'
+#define _C_INOUT       'N'
+#define _C_OUT         'o'
+#define _C_BYCOPY      'O'
+#define _C_BYREF       'R'
+#define _C_ONEWAY      'V'
+#define _C_GNUREGISTER '+'
 
+struct objc_method_list;
+
+/* Used for testing only */
+
+OBJC_EXPORT void
+_objc_flush_caches(Class _Nullable cls) 
+    __OSX_DEPRECATED(10.0, 10.5, "not recommended")
+    __IOS_DEPRECATED(2.0, 2.0, "not recommended")
+    __TVOS_DEPRECATED(9.0, 9.0, "not recommended")
+    __WATCHOS_DEPRECATED(1.0, 1.0, "not recommended")
+    __BRIDGEOS_DEPRECATED(2.0, 2.0, "not recommended")
+;
 
 /* Obsolete types */
 
-#if !__OBJC2__
+#if !__OBJC2__  &&  !__LP64__
 
 #define CLS_GETINFO(cls,infomask)        ((cls)->info & (infomask))
 #define CLS_SETINFO(cls,infomask)        ((cls)->info |= (infomask))
@@ -2046,50 +2035,6 @@ struct objc_module {
     Symtab _Nullable symtab                                  OBJC2_UNAVAILABLE;
 }                                                            OBJC2_UNAVAILABLE;
 
-#else
-
-struct objc_method_list;
-
-#endif
-
-
-/* Obsolete functions */
-
-OBJC_EXPORT IMP _Nullable
-class_lookupMethod(Class _Nullable cls, SEL _Nonnull sel) 
-    __OSX_DEPRECATED(10.0, 10.5, "use class_getMethodImplementation instead")
-    __IOS_DEPRECATED(2.0, 2.0, "use class_getMethodImplementation instead")
-    __TVOS_DEPRECATED(9.0, 9.0, "use class_getMethodImplementation instead")
-    __WATCHOS_DEPRECATED(1.0, 1.0, "use class_getMethodImplementation instead")
-#ifndef __APPLE_BLEACH_SDK__
-    __BRIDGEOS_DEPRECATED(2.0, 2.0, "use class_getMethodImplementation instead")
-#endif
-;
-OBJC_EXPORT BOOL
-class_respondsToMethod(Class _Nullable cls, SEL _Nonnull sel)
-    __OSX_DEPRECATED(10.0, 10.5, "use class_respondsToSelector instead")
-    __IOS_DEPRECATED(2.0, 2.0, "use class_respondsToSelector instead")
-    __TVOS_DEPRECATED(9.0, 9.0, "use class_respondsToSelector instead")
-    __WATCHOS_DEPRECATED(1.0, 1.0, "use class_respondsToSelector instead")
-#ifndef __APPLE_BLEACH_SDK__
-    __BRIDGEOS_DEPRECATED(2.0, 2.0, "use class_respondsToSelector instead")
-#endif
-;
-
-OBJC_EXPORT void
-_objc_flush_caches(Class _Nullable cls) 
-    __OSX_DEPRECATED(10.0, 10.5, "not recommended")
-    __IOS_DEPRECATED(2.0, 2.0, "not recommended")
-    __TVOS_DEPRECATED(9.0, 9.0, "not recommended")
-    __WATCHOS_DEPRECATED(1.0, 1.0, "not recommended")
-#ifndef __APPLE_BLEACH_SDK__
-    __BRIDGEOS_DEPRECATED(2.0, 2.0, "not recommended")
-#endif
-;
-
-OBJC_EXPORT id _Nullable
-object_copyFromZone(id _Nullable anObject, size_t nBytes, void * _Nullable z) 
-    OBJC_OSX_DEPRECATED_OTHERS_UNAVAILABLE(10.0, 10.5, "use object_copy instead");
 
 OBJC_EXPORT id _Nullable
 object_realloc(id _Nullable anObject, size_t nBytes)
@@ -2115,11 +2060,6 @@ objc_setClassHandler(int (* _Nullable )(const char * _Nonnull))
 OBJC_EXPORT void
 objc_setMultithreaded(BOOL flag)
     OBJC2_UNAVAILABLE;
-
-OBJC_EXPORT id _Nullable
-class_createInstanceFromZone(Class _Nullable, size_t idxIvars,
-                             void * _Nullable z)
-    OBJC_OSX_DEPRECATED_OTHERS_UNAVAILABLE(10.0, 10.5, "use class_createInstance instead");
 
 OBJC_EXPORT void
 class_addMethods(Class _Nullable, struct objc_method_list * _Nonnull)
@@ -2156,13 +2096,7 @@ objc_getOrigClass(const char * _Nonnull name)
 OBJC_EXPORT struct objc_method_list * _Nullable
 class_nextMethodList(Class _Nullable, void * _Nullable * _Nullable)
     OBJC2_UNAVAILABLE;
-// usage for nextMethodList
-//
-// void *iterator = 0;
-// struct objc_method_list *mlist;
-// while ( mlist = class_nextMethodList( cls, &iterator ) )
-//    ;
- 
+
 OBJC_EXPORT id _Nullable
 (* _Nonnull _alloc)(Class _Nullable, size_t)
     OBJC2_UNAVAILABLE;
@@ -2170,7 +2104,7 @@ OBJC_EXPORT id _Nullable
 OBJC_EXPORT id _Nullable
 (* _Nonnull _copy)(id _Nullable, size_t)
      OBJC2_UNAVAILABLE;
-     
+
 OBJC_EXPORT id _Nullable
 (* _Nonnull _realloc)(id _Nullable, size_t)
      OBJC2_UNAVAILABLE;
@@ -2178,21 +2112,53 @@ OBJC_EXPORT id _Nullable
 OBJC_EXPORT id _Nullable
 (* _Nonnull _dealloc)(id _Nullable)
      OBJC2_UNAVAILABLE;
-     
+
 OBJC_EXPORT id _Nullable
 (* _Nonnull _zoneAlloc)(Class _Nullable, size_t, void * _Nullable)
      OBJC2_UNAVAILABLE;
-     
+
 OBJC_EXPORT id _Nullable
 (* _Nonnull _zoneRealloc)(id _Nullable, size_t, void * _Nullable)
      OBJC2_UNAVAILABLE;
-     
+
 OBJC_EXPORT id _Nullable
 (* _Nonnull _zoneCopy)(id _Nullable, size_t, void * _Nullable)
      OBJC2_UNAVAILABLE;
-     
+
 OBJC_EXPORT void
 (* _Nonnull _error)(id _Nullable, const char * _Nonnull, va_list)
      OBJC2_UNAVAILABLE;
+
+#endif
+
+/* Obsolete functions */
+
+
+OBJC_EXPORT IMP _Nullable
+class_lookupMethod(Class _Nullable cls, SEL _Nonnull sel) 
+    __OSX_DEPRECATED(10.0, 10.5, "use class_getMethodImplementation instead")
+    __IOS_DEPRECATED(2.0, 2.0, "use class_getMethodImplementation instead")
+    __TVOS_DEPRECATED(9.0, 9.0, "use class_getMethodImplementation instead")
+    __WATCHOS_DEPRECATED(1.0, 1.0, "use class_getMethodImplementation instead")
+    __BRIDGEOS_DEPRECATED(2.0, 2.0, "use class_getMethodImplementation instead")
+;
+OBJC_EXPORT BOOL
+class_respondsToMethod(Class _Nullable cls, SEL _Nonnull sel)
+    __OSX_DEPRECATED(10.0, 10.5, "use class_respondsToSelector instead")
+    __IOS_DEPRECATED(2.0, 2.0, "use class_respondsToSelector instead")
+    __TVOS_DEPRECATED(9.0, 9.0, "use class_respondsToSelector instead")
+    __WATCHOS_DEPRECATED(1.0, 1.0, "use class_respondsToSelector instead")
+    __BRIDGEOS_DEPRECATED(2.0, 2.0, "use class_respondsToSelector instead")
+;
+
+OBJC_EXPORT id _Nullable
+object_copyFromZone(id _Nullable anObject, size_t nBytes, void * _Nullable zone __unused)
+    OBJC_OSX_DEPRECATED_OTHERS_UNAVAILABLE(10.0, 10.5, "use object_copy instead");
+
+OBJC_EXPORT id _Nullable
+class_createInstanceFromZone(Class _Nullable, size_t idxIvars,
+                             void * _Nullable zone __unused)
+    OBJC_OSX_DEPRECATED_OTHERS_UNAVAILABLE(10.0, 10.5, "use class_createInstance instead");
+
 
 #endif

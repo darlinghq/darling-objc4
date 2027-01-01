@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
-# runtime/objc-sel-table.S is a hand-maintained copy of objc_opt_t from dyld's
+# objc-sel-table.S (in runtime/ and legacy/) is a hand-maintained copy of objc_opt_t from dyld's
 # objc-shared-cache.h, and preopt_init() aborts the process when the two disagree.
 # Checks the version word and that the field list matches the header's layout.
 # Usage: bash tests/check-preopt-version.sh
-#   SEL_TABLE=<file>    check another table, e.g. a mutated copy
+#   SEL_TABLE=<file>    check only this table, e.g. a mutated copy
 #   DYLD_HEADER=<file>  where objc-shared-cache.h is (default ../../dyld/...)
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-table=${SEL_TABLE:-$here/../runtime/objc-sel-table.S}
+if [[ -z ${SEL_TABLE:-} ]]; then
+	for dir in runtime legacy; do SEL_TABLE=$here/../$dir/objc-sel-table.S bash "${BASH_SOURCE[0]}"; done
+	exit
+fi
+table=$SEL_TABLE
 header=${DYLD_HEADER:-$here/../../dyld/include/objc-shared-cache.h}
 fail() { echo "FAIL: $*" >&2; exit 1; }
 [[ -f $table ]] || fail "no such file: $table"

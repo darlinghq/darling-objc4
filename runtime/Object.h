@@ -35,7 +35,7 @@
 #include <stdarg.h>
 #include <objc/objc-runtime.h>
 
-#if __OBJC__  &&  !__OBJC2__
+#if __OBJC__  &&  !__OBJC2__  &&  !__LP64__
 
 __OSX_AVAILABLE(10.0) 
 __IOS_UNAVAILABLE __TVOS_UNAVAILABLE
